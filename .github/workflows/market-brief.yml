@@ -54,8 +54,13 @@ jobs:
       # authenticates through an n8n Credential object (OAuth2 for Sheets, header
       # auth for OpenRouter/Groq, SMTP for Gmail), never through a raw env var.
       - name: Write credentials file
+        env:
+          N8N_CREDS: ${{ secrets.N8N_CREDS }}
         run: |
-          echo "${{ secrets.N8N_CREDS }}" > creds.json
+          # Written via $N8N_CREDS (env), not interpolated straight into the
+          # script: the JSON is full of double quotes, which would otherwise
+          # break out of `echo "${{ secrets.N8N_CREDS }}"` and corrupt the file.
+          printf '%s' "$N8N_CREDS" > creds.json
           # 644, not 600: this file is bind-mounted into the n8n container,
           # whose process runs as a different uid than the runner's owner.
           # The runner is destroyed at job end regardless.
