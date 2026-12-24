@@ -4,20 +4,11 @@
     "name": "Market Brief v6 - Morning (CI)",
     "nodes": [
       {
-        "parameters": {
-          "rule": {
-            "interval": [
-              {
-                "field": "cronExpression",
-                "expression": "30 7 * * 1-5"
-              }
-            ]
-          }
-        },
+        "parameters": {},
         "id": "e09f3e73-02d7-4e2b-9eab-d32c828ca738",
-        "name": "7:30 Mon-Fri",
-        "type": "n8n-nodes-base.scheduleTrigger",
-        "typeVersion": 1.2,
+        "name": "Run (CI)",
+        "type": "n8n-nodes-base.manualTrigger",
+        "typeVersion": 1,
         "position": [
           -1440,
           48
@@ -759,17 +750,6 @@
       }
     ],
     "connections": {
-      "7:30 Mon-Fri": {
-        "main": [
-          [
-            {
-              "node": "Feeds",
-              "type": "main",
-              "index": 0
-            }
-          ]
-        ]
-      },
       "Feeds": {
         "main": [
           [
@@ -920,6 +900,17 @@
           [
             {
               "node": "Save stocks",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Run (CI)": {
+        "main": [
+          [
+            {
+              "node": "Feeds",
               "type": "main",
               "index": 0
             }

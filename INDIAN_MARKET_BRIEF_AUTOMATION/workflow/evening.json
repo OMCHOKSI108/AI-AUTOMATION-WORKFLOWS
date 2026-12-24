@@ -4,20 +4,11 @@
     "name": "Market Brief v6 - Evening (CI)",
     "nodes": [
       {
-        "parameters": {
-          "rule": {
-            "interval": [
-              {
-                "field": "cronExpression",
-                "expression": "0 20 * * 1-5"
-              }
-            ]
-          }
-        },
+        "parameters": {},
         "id": "b35a0ac5-67ef-45d8-b893-d5a82b398bbb",
-        "name": "8 PM Mon-Fri",
-        "type": "n8n-nodes-base.scheduleTrigger",
-        "typeVersion": 1.2,
+        "name": "Run (CI)",
+        "type": "n8n-nodes-base.manualTrigger",
+        "typeVersion": 1,
         "position": [
           -1440,
           368
@@ -703,17 +694,6 @@
       }
     ],
     "connections": {
-      "8 PM Mon-Fri": {
-        "main": [
-          [
-            {
-              "node": "Read log",
-              "type": "main",
-              "index": 0
-            }
-          ]
-        ]
-      },
       "Read log": {
         "main": [
           [
@@ -795,6 +775,17 @@
           [
             {
               "node": "Save results",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Run (CI)": {
+        "main": [
+          [
+            {
+              "node": "Read log",
               "type": "main",
               "index": 0
             }
