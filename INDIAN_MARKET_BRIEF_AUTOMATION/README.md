@@ -52,6 +52,19 @@ Sample real output from both tabs is in `sample_data/`.
 - **Nifty 50 weights are a static 9-stock approximation**, not a live factsheet feed. NSE only publishes exact weights in a monthly PDF that isn't machine-parseable for free, and third-party "weightage" pages found online turned out to report % of top-10 market cap, not real index weight. Update the `W` constant in `Morning report`/`Quant scan` by hand from `niftyindices.com`'s factsheet if you want fresher numbers.
 - **GIFT Nifty gap is not included** in the Flow Score — no free, verified data source for it was found.
 
+## Running in CI (GitHub Actions)
+
+`.github/workflows/market-brief.yml` at the repo root runs this workflow on a schedule (08:00 and 20:00 IST, Mon–Fri) and on demand (`workflow_dispatch`, with an `AM`/`PM` choice). Each run spins up a throwaway `n8n` Docker container, imports credentials and the workflow, executes it once with `n8n execute --id`, then tears the container down.
+
+Because the canonical `market_brief_v6.json` has two Schedule Trigger nodes (one per branch) and `n8n execute --id` has no way to pick between them, the morning and evening branches are also exported as two standalone, single-trigger files for CI to run unambiguously:
+
+- `workflow/morning.json` — `7:30 Mon-Fri` → ... → `Save AM` / `Save stocks` (16 nodes)
+- `workflow/evening.json` — `8 PM Mon-Fri` → ... → `Save PM` / `Save results` (11 nodes)
+
+`market_brief_v6.json` (with the on-canvas guide notes) stays the source of truth for editing in the n8n UI; the two split files are regenerated from it, not edited by hand.
+
+**Secret required:** only `N8N_CREDS` — the output of `n8n export:credentials --all --decrypted` from your own n8n instance. Every node authenticates through an n8n Credential object (Google Sheets OAuth2, OpenRouter/Groq header auth, Gmail SMTP), never a raw environment variable, so that one decrypted credentials export is the only thing the CI container needs to run the workflow for real. Set it with `gh secret set N8N_CREDS < creds.json` from your own machine — never paste real credential values into an AI assistant or a chat window.
+
 ## Real sample run (2026-12-24)
 
 From an actual AM+PM run against live data: regime called **BEARISH** (Flow Score −0.39, FII net short), Nifty closed −0.74% vs a −0.11% morning call. 17 of the day's bullish-technical calls were flagged `COUNTER-TREND`. Two genuine Yahoo data anomalies (`BOSCHLTD` −10.4%, `KIOCL` +13.3%) were caught and excluded rather than miscounted. Final tally: 15 hit / 23 miss / 16 mixed / 2 anomaly, out of 56 scanned stocks. See `sample_data/` for the full rows.

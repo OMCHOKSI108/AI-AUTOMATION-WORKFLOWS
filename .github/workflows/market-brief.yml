@@ -1,0 +1,99 @@
+name: Market Brief v6
+
+on:
+  schedule:
+    # 08:00 IST Mon-Fri (02:30 UTC)
+    - cron: '30 2 * * 1-5'
+    # 20:00 IST Mon-Fri (14:30 UTC)
+    - cron: '30 14 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: Which branch to run
+        required: true
+        type: choice
+        options:
+          - AM
+          - PM
+        default: AM
+
+jobs:
+  run-market-brief:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install jq
+        run: sudo apt-get update -y && sudo apt-get install -y jq
+
+      - name: Determine slot
+        id: slot
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "slot=${{ github.event.inputs.slot }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 2 * * 1-5" ]; then
+            echo "slot=AM" >> "$GITHUB_OUTPUT"
+          else
+            echo "slot=PM" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pick workflow file
+        id: wf
+        run: |
+          if [ "${{ steps.slot.outputs.slot }}" = "AM" ]; then
+            FILE="INDIAN_MARKET_BRIEF_AUTOMATION/workflow/morning.json"
+          else
+            FILE="INDIAN_MARKET_BRIEF_AUTOMATION/workflow/evening.json"
+          fi
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "id=$(jq -r '.[0].id' "$FILE")" >> "$GITHUB_OUTPUT"
+
+      # N8N_CREDS holds the output of `n8n export:credentials --all --decrypted`:
+      # it is the only secret this job needs, since every node in the workflow
+      # authenticates through an n8n Credential object (OAuth2 for Sheets, header
+      # auth for OpenRouter/Groq, SMTP for Gmail), never through a raw env var.
+      - name: Write credentials file
+        run: |
+          echo "${{ secrets.N8N_CREDS }}" > creds.json
+          chmod 600 creds.json
+
+      - name: Start n8n container
+        run: |
+          docker run -d --name n8n-ci \
+            -e GENERIC_TIMEZONE=Asia/Kolkata \
+            -e TZ=Asia/Kolkata \
+            -e N8N_DISABLE_PRODUCTION_MAIN_PROCESS=true \
+            -v "${{ github.workspace }}:/workspace" \
+            docker.n8n.io/n8nio/n8n:latest
+
+      - name: Wait for n8n to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker exec n8n-ci wget -q -O- http://127.0.0.1:5678/healthz > /dev/null 2>&1; then
+              echo "n8n is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "n8n did not become ready in time"
+          docker logs n8n-ci
+          exit 1
+
+      - name: Import credentials and workflow
+        run: |
+          docker exec n8n-ci n8n import:credentials --input=/workspace/creds.json
+          docker exec n8n-ci n8n import:workflow --input=/workspace/${{ steps.wf.outputs.file }}
+
+      - name: Execute workflow
+        run: |
+          # The main process already holds the default task broker port (5679);
+          # give `n8n execute` its own port so the two don't collide.
+          docker exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n-ci \
+            n8n execute --id="${{ steps.wf.outputs.id }}"
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -f creds.json
+          docker rm -f n8n-ci || true

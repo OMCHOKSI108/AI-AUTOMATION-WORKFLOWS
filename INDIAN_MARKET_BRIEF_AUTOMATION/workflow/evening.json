@@ -1,0 +1,815 @@
+[
+  {
+    "id": "market-brief-evening",
+    "name": "Market Brief v6 - Evening (CI)",
+    "nodes": [
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "0 20 * * 1-5"
+              }
+            ]
+          }
+        },
+        "id": "b35a0ac5-67ef-45d8-b893-d5a82b398bbb",
+        "name": "8 PM Mon-Fri",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          -1440,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": "gid=0",
+            "mode": "list",
+            "cachedResultName": "Index_Summary",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"
+          },
+          "options": {}
+        },
+        "id": "8d882015-1a83-47c4-ae46-0e706e37d114",
+        "name": "Read log",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -1216,
+          368
+        ],
+        "alwaysOutputData": true,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst COLPREFIX = {NIFTY50:'nifty', SENSEX:'sensex', BANKNIFTY:'bnf'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst today = ist(Date.now());\nconst idx = {};\nfor (const [k,sym] of Object.entries(IDX)) {\n  try { const b = await bars(sym); if (b.length >= 2 && b.at(-1).day === today) idx[k] = {close:Math.round(b.at(-1).close), pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)}; } catch (e) {}\n}\nif (!idx.NIFTY50) return []; // holiday, or today's data is not ready\nlet symbols;\ntry { symbols = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv')).trim().split('\\n').slice(1).map(l => l.split(',').at(-3).trim()).filter(Boolean); } catch (e) {}\nif (!symbols || symbols.length < 45) symbols = 'ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ICICIBANK ITC INFY INDIGO JSWSTEEL JIOFIN KOTAKBANK LT M&M MARUTI MAXHEALTH NTPC NESTLEIND ONGC POWERGRID RELIANCE SBILIFE SHRIRAMFIN SBIN SUNPHARMA TCS TATACONSUM TMPV TATASTEEL TECHM TITAN TRENT ULTRACEMCO WIPRO'.split(' ');\nconst quote = async t => { try { const b = await bars(t+'.NS'); return b.length >= 2 && b.at(-1).day === today ? {t, pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)} : null; } catch (e) { return null; } };\nconst heat = [];\nfor (let i = 0; i < symbols.length; i += 10) heat.push(...(await Promise.all(symbols.slice(i,i+10).map(quote))).filter(Boolean));\nheat.sort((a,b) => b.pct-a.pct);\n\nconst am = $('Read log').all().map(i => i.json).find(r => r.date === today);\nconst DEADBAND = 0.35; // item: one explicit deadband everywhere (was 0.5 here vs 0.35 for the index gap check)\nconst graded = [], updates = [];\nfor (const c of $input.all().map(i => i.json).filter(r => r.date === today)) {\n  const h = heat.find(x => x.t === c.ticker), q = h || await quote(c.ticker);\n  if (!q) continue;\n  // item: sanity filter for implausible single-day moves (stale/split-adjustment artifacts) instead of grading them as a normal miss\n  if (Math.abs(q.pct) > 8) {\n    if (h) h.exp = c.expected_pct;\n    graded.push({t:c.ticker, b:'ANOMALY', pct:q.pct, verdict:'ANOMALY'});\n    updates.push({...c, actual_pct:q.pct, verdict:'ANOMALY'});\n    continue;\n  }\n  const call = c.expected_pct !== '' && c.expected_pct != null ? Number(c.expected_pct) : Number(c.news_sentiment || 0);\n  const dir = call > 0.1 ? 1 : call < -0.1 ? -1 : 0;\n  const verdict = dir === 0 ? (Math.abs(q.pct) <= DEADBAND ? 'HIT' : 'MISS') : Math.abs(q.pct) <= DEADBAND ? 'MIXED' : Math.sign(q.pct) === dir ? 'HIT' : 'MISS';\n  if (h) h.exp = c.expected_pct;\n  graded.push({t:c.ticker, b:dir > 0 ? 'UP' : dir < 0 ? 'DOWN' : 'FLAT', pct:q.pct, verdict});\n  updates.push({...c, actual_pct:q.pct, verdict});\n}\nconst compare = Object.entries(idx).map(([k,a]) => {\n  const p = am && am[COLPREFIX[k]+'_pred_pct'] !== '' && am[COLPREFIX[k]+'_pred_pct'] != null ? Number(am[COLPREFIX[k]+'_pred_pct']) : null;\n  return {k, ...a, pred:p, gap: p === null ? null : +(a.pct-p).toFixed(2), near: p === null ? 'NO MORNING CALL' : Math.abs(a.pct-p) <= DEADBAND ? 'NEAR' : 'FAR'};\n});\nlet headlines = [];\ntry { headlines = (String(await get('https://news.google.com/rss/search?q=Sensex+Nifty+closing+when:1d&hl=en-IN&gl=IN&ceid=IN:en')).match(/<item>[\\s\\S]*?<\\/item>/g) || []).slice(0,10).map(s => (s.match(/<title>([\\s\\S]*?)<\\/title>/)||[])[1]); } catch (e) {}\nconst movers = [...heat.slice(0,5), ...heat.slice(-5)];\nconst messages = [{role:'system',content:'You review an Indian market forecast. Using ONLY the data, explain in under 150 words the likely causes of the day move and of any gap from the forecast. If the data does not show a cause, say so. Rising India VIX means more fear and risk-off; falling VIX means more risk-on — never call a rising VIX \"risk appetite\" or bullish. Reply with JSON only: {\"explanation\":\"plain text, under 150 words\"}.'},\n  {role:'user',content:JSON.stringify({compare, advances:heat.filter(h=>h.pct>0).length, declines:heat.filter(h=>h.pct<0).length, movers, closing_headlines:headlines, morning_summary:am?.am_summary || 'none'})}];\nreturn [{json:{today, heat, compare, graded, updates, messages}}];\n"
+        },
+        "id": "eef5bfe3-f842-4d5c-a74d-e106a42a7d01",
+        "name": "Evening data",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -992,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.groq.com/openai/v1/chat/completions",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBearerAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({\n  model: 'openai/gpt-oss-20b',\n  messages: [\n    ...$json.messages,\n    { role: 'system', content: 'Respond with valid JSON only.' }\n  ],\n  temperature: 0.1,\n  max_completion_tokens: 12000,\n  reasoning_effort: 'medium',\n  include_reasoning: false,\n  response_format: { type: 'json_object' }\n}) }}\n",
+          "options": {
+            "timeout": 180000
+          }
+        },
+        "id": "f86a57b2-d334-459b-8506-3872193ee3ce",
+        "name": "AI cause",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -784,
+          368
+        ],
+        "credentials": {
+          "httpBearerAuth": {
+            "id": "cZyGZtQ7CaVzXfE2",
+            "name": "GROQ"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst {today, heat, compare, graded} = $('Evening data').first().json;\n\n// item: AI cause is requested as JSON ({\"explanation\":...}); parse it safely instead of\n// dumping raw JSON into the mail/sheet when the model follows that instruction literally.\nconst rawCause = $input.first().json.choices?.[0]?.message?.content || '';\nlet cause = 'AI explanation unavailable today.';\nif (rawCause) {\n  const stripped = rawCause.replace(/^```(?:json)?\\s*|\\s*```$/g, '').trim();\n  try { const parsed = JSON.parse(stripped); cause = parsed.explanation || stripped; }\n  catch (e) { cause = stripped; }\n}\n\nconst bg = p => p > 2 ? '#2e9e4f' : p > 0.5 ? '#7fd093' : p > 0 ? '#d5f0da' : p > -0.5 ? '#fbdede' : p > -2 ? '#f09a9a' : '#d64545';\nlet grid = '<table cellspacing=\"3\" style=\"font-size:12px\">';\nfor (let i = 0; i < heat.length; i += 5) grid += '<tr>' + heat.slice(i,i+5).map(h => `<td style=\"background:${bg(h.pct)};padding:8px;text-align:center;width:110px;color:#000\"><b>${esc(h.t)}</b><br>${sign(h.pct)}<br><small>${h.exp === undefined || h.exp === '' ? '' : 'predicted ' + sign(h.exp)}</small></td>`).join('') + '</tr>';\ngrid += '</table>';\nconst n = v => graded.filter(g => g.verdict === v).length;\nconst up = heat.filter(h => h.pct > 0).length, down = heat.filter(h => h.pct < 0).length;\nconst hit = n('HIT'), miss = n('MISS'), mixed = n('MIXED'), anomaly = n('ANOMALY');\nconst hitRate = (hit+miss+mixed) ? +(hit/(hit+miss+mixed)*100).toFixed(1) : '';\nconst html = `<div style=\"font-family:Arial;max-width:900px\"><h2>Post-market ${today}</h2>\n<h3>Predicted vs actual</h3>${table(['Index','Predicted','Actual','Gap (points of %)','Close','Result'], compare.map(c => [c.k, c.pred === null ? '-' : sign(c.pred), sign(c.pct), c.gap ?? '-', c.close, c.near]))}\n<h3>Likely causes</h3><p style=\"white-space:pre-wrap\">${esc(cause)}</p><p><small>AI interpretation, not proof.</small></p>\n<h3>Nifty 50 heatmap (${up} up, ${down} down, ${heat.length} loaded)</h3>${grid}\n<h3>Morning stock calls: ${hit} hit, ${miss} miss, ${mixed} mixed${anomaly ? `, ${anomaly} data anomaly (excluded)` : ''}</h3>${graded.length ? table(['Stock','Call','Actual','Result'], graded.map(g => [esc(g.t), g.b, sign(g.pct), g.verdict])) : '<p>No morning calls for today.</p>'}</div>`;\n\nconst nifty = compare.find(c => c.k === 'NIFTY50') || {};\nconst sensex = compare.find(c => c.k === 'SENSEX') || {};\nconst bnf = compare.find(c => c.k === 'BANKNIFTY') || {};\nconst pm_time = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour12:false}).slice(0,5);\nconst row = {date:today, pm_time, nifty_close:nifty.close ?? '', nifty_actual_pct:nifty.pct ?? '', nifty_err_pct:nifty.gap ?? '', nifty_result:nifty.near ?? '',\n  sensex_actual_pct:sensex.pct ?? '', bnf_actual_pct:bnf.pct ?? '', calls_hit:hit, calls_miss:miss, calls_mixed:mixed, hit_rate_pct:hitRate,\n  breadth_adv:up, breadth_dec:down, pm_cause:cause};\nreturn [{json:{html,row}}];\n"
+        },
+        "id": "24756050-b634-440d-bd43-6abd2e48d031",
+        "name": "Evening report",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -560,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "fromEmail": "your-address@gmail.com",
+          "toEmail": "your-address@gmail.com",
+          "subject": "=Post-Market {{ $now.setZone('Asia/Kolkata').toFormat('dd LLL yyyy') }}",
+          "html": "={{ $json.html }}",
+          "options": {}
+        },
+        "id": "cf9f41ef-73a7-4780-92cc-940c28ea40bf",
+        "name": "Send recap",
+        "type": "n8n-nodes-base.emailSend",
+        "typeVersion": 2.1,
+        "position": [
+          -336,
+          368
+        ],
+        "webhookId": "b70f0d6e-4aa5-4f07-a419-1bc8f03ba891",
+        "credentials": {
+          "smtp": {
+            "id": "QkLWGpqEdKKssJD9",
+            "name": "SMTP account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "return [{json:$input.first().json.row}];"
+        },
+        "id": "3fcd0124-dfd6-4b08-9b20-149ed55c474a",
+        "name": "PM row",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -336,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": "gid=0",
+            "mode": "list",
+            "cachedResultName": "Index_Summary",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "date"
+            ],
+            "schema": [
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_time",
+                "displayName": "am_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_time",
+                "displayName": "pm_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "market_bias",
+                "displayName": "market_bias",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_prev",
+                "displayName": "nifty_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_close",
+                "displayName": "nifty_close",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_pred_pct",
+                "displayName": "nifty_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_actual_pct",
+                "displayName": "nifty_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_err_pct",
+                "displayName": "nifty_err_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_result",
+                "displayName": "nifty_result",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_pred_pct",
+                "displayName": "sensex_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_actual_pct",
+                "displayName": "sensex_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_pred_pct",
+                "displayName": "bnf_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_actual_pct",
+                "displayName": "bnf_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_hit",
+                "displayName": "calls_hit",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_miss",
+                "displayName": "calls_miss",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_mixed",
+                "displayName": "calls_mixed",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "hit_rate_pct",
+                "displayName": "hit_rate_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_adv",
+                "displayName": "breadth_adv",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_dec",
+                "displayName": "breadth_dec",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ai_review",
+                "displayName": "ai_review",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_summary",
+                "displayName": "am_summary",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_cause",
+                "displayName": "pm_cause",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "3307f6f0-cf63-44cf-ba2f-36ddd886d188",
+        "name": "Save PM",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -112,
+          560
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": 1001,
+            "mode": "list",
+            "cachedResultName": "Stock_Signals",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"
+          },
+          "options": {}
+        },
+        "id": "b5e5d83f-3875-4703-ac73-da956b67984f",
+        "name": "Read stocks",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -1104,
+          560
+        ],
+        "alwaysOutputData": true,
+        "executeOnce": true,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "return $('Evening data').first().json.updates.map(json => { const {row_number, ...r} = json; return {json:r}; });"
+        },
+        "id": "73f6ae8e-ac3b-42d5-8cf3-a6dde6aae56e",
+        "name": "Result rows",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -336,
+          736
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": 1001,
+            "mode": "list",
+            "cachedResultName": "Stock_Signals",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "id"
+            ],
+            "schema": [
+              {
+                "id": "id",
+                "displayName": "id",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ticker",
+                "displayName": "ticker",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "in_nifty50",
+                "displayName": "in_nifty50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "news_sentiment",
+                "displayName": "news_sentiment",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "technical",
+                "displayName": "technical",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "expected_pct",
+                "displayName": "expected_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "actual_pct",
+                "displayName": "actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "verdict",
+                "displayName": "verdict",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "headline",
+                "displayName": "headline",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "source_url",
+                "displayName": "source_url",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema9",
+                "displayName": "ema9",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema20",
+                "displayName": "ema20",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema50",
+                "displayName": "ema50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "vwap_prev",
+                "displayName": "vwap_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "rsi14",
+                "displayName": "rsi14",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volatility_20d",
+                "displayName": "volatility_20d",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volume_ratio",
+                "displayName": "volume_ratio",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "c46a9065-3bba-4a5a-aafc-73a68bda18d4",
+        "name": "Save results",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -112,
+          736
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      }
+    ],
+    "connections": {
+      "8 PM Mon-Fri": {
+        "main": [
+          [
+            {
+              "node": "Read log",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read log": {
+        "main": [
+          [
+            {
+              "node": "Read stocks",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evening data": {
+        "main": [
+          [
+            {
+              "node": "AI cause",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI cause": {
+        "main": [
+          [
+            {
+              "node": "Evening report",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evening report": {
+        "main": [
+          [
+            {
+              "node": "Send recap",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "PM row",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Result rows",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "PM row": {
+        "main": [
+          [
+            {
+              "node": "Save PM",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read stocks": {
+        "main": [
+          [
+            {
+              "node": "Evening data",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Result rows": {
+        "main": [
+          [
+            {
+              "node": "Save results",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "binaryMode": "separate"
+    },
+    "pinData": {},
+    "meta": {
+      "templateCredsSetupCompleted": true,
+      "instanceId": "7cc4acfe43f6cd1d35c249a7a506c9a0fbadf09975749c95e6e2342308272657"
+    }
+  }
+]
