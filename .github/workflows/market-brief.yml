@@ -49,6 +49,26 @@ jobs:
           echo "file=$FILE" >> "$GITHUB_OUTPUT"
           echo "id=$(jq -r '.[0].id' "$FILE")" >> "$GITHUB_OUTPUT"
 
+      # The committed workflow JSON has the real Google Sheet ID and the two
+      # email addresses scrubbed to placeholders (it's public on GitHub);
+      # patch the real values back in on the runner's own checked-out copy
+      # only, never in the repo itself. None of these three are credentials
+      # -- the sheet ID grants no access without the OAuth2 credential n8n
+      # already holds, and the addresses are just the configured from/to --
+      # but they're still kept out of the public file rather than hardcoded.
+      - name: Patch in real Sheet ID and email addresses
+        env:
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          jq --arg id "$GOOGLE_SHEET_ID" --arg from "$MAIL_FROM" --arg to "$MAIL_TO" '
+            walk(if type == "string" then gsub("YOUR_GOOGLE_SHEET_ID_HERE"; $id) else . end)
+            | (.. | objects | select(has("fromEmail") and has("toEmail")))
+              |= (.fromEmail = $from | .toEmail = $to)
+          ' "${{ steps.wf.outputs.file }}" > /tmp/patched.json
+          mv /tmp/patched.json "${{ steps.wf.outputs.file }}"
+
       # N8N_CREDS holds the output of `n8n export:credentials --all --decrypted`:
       # it is the only secret this job needs, since every node in the workflow
       # authenticates through an n8n Credential object (OAuth2 for Sheets, header
