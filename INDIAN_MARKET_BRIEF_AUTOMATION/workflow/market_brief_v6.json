@@ -1,1 +1,1876 @@
-[{"updatedAt":"2026-12-24T06:16:13.087Z","createdAt":"2026-12-23T10:14:41.330Z","id":"rcfiNxfgXARI4qg9","name":"Market Brief v6","description":null,"active":true,"isArchived":false,"nodes":[{"parameters":{},"id":"f2bf0c49-e259-4cac-ae9b-9725fd038277","name":"Test AM","type":"n8n-nodes-base.manualTrigger","typeVersion":1,"position":[-1440,-144]},{"parameters":{"rule":{"interval":[{"field":"cronExpression","expression":"30 7 * * 1-5"}]}},"id":"e09f3e73-02d7-4e2b-9eab-d32c828ca738","name":"7:30 Mon-Fri","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[-1440,48]},{"parameters":{"jsCode":"return [[\"CNBC-TV18\", \"https://news.google.com/rss/search?q=site:cnbctv18.com+market+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"ET Stocks\", \"https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms\"], [\"ET Markets\", \"https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms\"], [\"Mint Markets\", \"https://www.livemint.com/rss/markets\"], [\"Mint Companies\", \"https://www.livemint.com/rss/companies\"], [\"BusinessLine\", \"https://www.thehindubusinessline.com/markets/feeder/default.rss\"], [\"Business Standard\", \"https://www.business-standard.com/rss/markets-106.rss\"], [\"Google results/orders\", \"https://news.google.com/rss/search?q=NSE+shares+results+OR+order+OR+stake+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"Google Nifty\", \"https://news.google.com/rss/search?q=Nifty+50+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"NSE Announcements\", \"https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml\"]].map(([name,url]) => ({json:{name,url}}));\n"},"id":"45f4bfcf-c2a9-4092-b600-473237e694db","name":"Feeds","type":"n8n-nodes-base.code","typeVersion":2,"position":[-1216,-144]},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst fmtNet = (l, s) => {\n  if (l == null || s == null) return 'n/a';\n  const net = l - s;\n  return `${net > 0 ? 'NET LONG' : net < 0 ? 'NET SHORT' : 'FLAT'} ${net > 0 ? '+' : ''}${net}`;\n};\nconst HOLIDAYS = ['2026-12-25']; // add NSE holidays\nconst open = d => ![0,6].includes(new Date(d+'T12:00:00Z').getUTCDay()) && !HOLIDAYS.includes(d);\nconst shift = (d,n) => ist(new Date(d+'T12:00:00+05:30').getTime() + n*86400000);\nconst today = ist(Date.now());\nconst hm = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour12:false}).slice(0,5);\nlet target = today, session = hm < '09:15' ? 'PRE-MARKET' : 'LIVE MARKET';\nif (!open(today) || hm >= '15:30') { session = 'NEXT SESSION'; target = shift(today,1); while (!open(target)) target = shift(target,1); }\nlet prev = shift(target,-1); while (!open(prev)) prev = shift(prev,-1);\nconst since = new Date(prev+'T15:30:00+05:30').getTime();\nconst since48 = since - 24*3600*1000; // item: widen 24h further (to 48h total back from target) if the strict window yields nothing\n\nconst JUNK = /share price|live nse|stock price & chart|upstox|hdfc sky|download pdf|holiday calendar|market holidays|multibagger|stocks to buy|stock ideas|rich list|forbes/i;\nconst MONTHS = 'jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t|tember)?|oct(ober)?|nov(ember)?|dec(ember)?';\nconst BG = new RegExp(`\\\\b(in|since|during)\\\\s+(${MONTHS})\\\\b|\\\\b(${MONTHS})\\\\s+20\\\\d{2}\\\\b|\\\\bCY\\\\s?-?\\\\d{2}(?:\\\\d{2})?\\\\b|\\\\bFY\\\\s?-?\\\\d{2}(?:\\\\d{2})?\\\\b|\\\\b(in|by|for|during)\\\\s+20\\\\d{2}\\\\b`, 'i');\n\nconst sources = {}, lists = [], seen = new Set();\nfor (const {json:{name,url}} of $input.all()) {\n  try {\n    const xml = String(await get(url));\n    const tag = (s,t) => ((s.match(new RegExp(`<${t}[^>]*>([\\\\s\\\\S]*?)</${t}>`)) || [])[1] || '').replace(/<!\\[CDATA\\[|\\]\\]>/g,'').replace(/&lt;.*?&gt;|<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&#39;|&apos;/g,\"'\").replace(/&quot;/g,'\"').replace(/&nbsp;/g,' ').trim();\n    const items = (xml.match(/<item[\\s>][\\s\\S]*?<\\/item>/g) || []).map(s => ({source:name, title:tag(s,'title'), text:tag(s,'description').slice(0,140), url:tag(s,'link'), time:new Date(tag(s,'pubDate')).getTime(), fresh:false, image:(s.match(/<(?:media:content|enclosure)[^>]*url=[\"']([^\"']+)/) || [])[1] || ''}))\n      .filter(n => n.title && n.time > since48 && !/^US (markets|stocks)/i.test(n.title))\n      .filter(n => !JUNK.test(n.title) && !JUNK.test(n.text) && !BG.test(n.title) && !BG.test(n.text))\n      .filter(n => { const k = n.title.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,50); return !seen.has(k) && seen.add(k); })\n      .sort((a,b) => b.time-a.time);\n    for (const n of items) n.fresh = n.time > since;\n    sources[name] = items.length; lists.push(items);\n  } catch (e) { sources[name] = 'failed'; }\n}\n\nconst STOPWORDS = new Set('the a an of to in on at for and or is are was were with by from as its it this that will has have had after before over under into out up down rupee rupees crore lakh shares share list lists debut premium'.split(' '));\nconst sigWords = s => new Set(String(s).toLowerCase().replace(/[^a-z0-9%.\\s]/g,' ').split(/\\s+/).filter(w => w.length > 2 && !STOPWORDS.has(w)));\nconst numbers = s => new Set((String(s).match(/\\d+\\.\\d+%?|\\d+%|\\d{3,}/g) || []));\nconst jaccard = (a,b) => { const i=[...a].filter(x=>b.has(x)).length; const u=new Set([...a,...b]).size; return u ? i/u : 0; };\nconst dedupe = items => {\n  const flat = items.slice().sort((a,b) => b.time-a.time);\n  const unique = [];\n  for (const it of flat) {\n    const w = sigWords(it.title), n = numbers(it.title+' '+it.text);\n    const dupe = unique.some(k => { const sharedNum = [...n].some(x => k.n.has(x)); const j = jaccard(w,k.w); return sharedNum ? j >= 0.15 : j >= 0.45; });\n    if (!dupe) unique.push({...it, w, n});\n  }\n  return unique;\n};\n// item: fresh-only pool first; if 0 items survive, widen to the 48h pool instead of throwing\nconst buildNews = pool => {\n  const keepKeys = new Set(dedupe(pool).map(u => u.source+'|'+u.title));\n  const dedupedLists = lists.map(l => l.filter(n => keepKeys.has(n.source+'|'+n.title) && pool.includes(n)));\n  const out = [];\n  for (let i = 0; out.length < 25 && dedupedLists.some(l => l[i]); i++) for (const l of dedupedLists) if (l[i] && out.length < 25) out.push({id:out.length+1, ...l[i]});\n  return out;\n};\nlet news = buildNews(lists.flat().filter(n => n.fresh));\nlet widened = false;\nif (!news.length) { news = buildNews(lists.flat()); widened = true; }\nif (!news.length) throw new Error('No news at all (even 48h window): '+JSON.stringify(sources));\n\nconst cues = [];\nlet vixPct = null;\nfor (const [name,sym] of [['S&P 500','^GSPC'],['Nasdaq','^IXIC'],['Nikkei','^N225'],['Hang Seng','^HSI'],['Brent','BZ=F'],['USDINR','INR=X'],['India VIX','^INDIAVIX']]) {\n  try { const b = await bars(sym); const pct = (b.at(-1).close/b.at(-2).close-1)*100; cues.push(`${name}: ${sign(pct)}`); if (name === 'India VIX') vixPct = pct; } catch (e) {}\n}\nconst indices = {};\nfor (const [name,sym] of Object.entries(IDX)) {\n  try {\n    const b = (await bars(sym)).filter(x => x.day < target).slice(-21);\n    if (b.length < 2) { indices[name] = {base: b.at(-1)?.close ?? null, sd: null}; continue; }\n    const r = b.slice(1).map((x,i) => x.close/b[i].close-1);\n    indices[name] = {base:b.at(-1).close, sd:Math.sqrt(r.reduce((s,v)=>s+v*v,0)/r.length)};\n  } catch (e) {}\n}\n\nlet oi = 'unavailable';\nlet fii = null; // structured FII numbers for the deterministic Flow Score\nfor (let back = 1; back <= 5 && oi === 'unavailable'; back++) {\n  const day = shift(today,-back), [y,m,d] = day.split('-');\n  try {\n    const csv = String(await get(`https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_${d}${m}${y}.csv`));\n    const lines = csv.split('\\n').map(l => l.replace(/\\r$/,''));\n    const dm = lines[0].match(/as on ([A-Za-z]{3,}\\.?\\s+\\d{1,2},?\\s+\\d{4})/i);\n    let csvDate = day;\n    if (dm) { const parsed = new Date(dm[1]); if (!isNaN(parsed)) csvDate = ist(parsed); }\n    const header = (lines[1] || '').split(',').map(h => h.trim());\n    const col = n => header.findIndex(h => h.toLowerCase() === n.toLowerCase());\n    const C = {futLong:col('Future Index Long'), futShort:col('Future Index Short'), callLong:col('Option Index Call Long'), putLong:col('Option Index Put Long'), callShort:col('Option Index Call Short'), putShort:col('Option Index Put Short')};\n    const rows = lines.slice(2).map(l => l.split(',')).filter(c => /^(Client|DII|FII|Pro)$/.test((c[0]||'').trim()));\n    if (!rows.length) continue;\n    const g = (r,i) => i >= 0 ? (Number(r[i]) || 0) : null;\n    const parts = rows.map(r => `${r[0].trim()} fut ${fmtNet(g(r,C.futLong),g(r,C.futShort))} (L/S ${g(r,C.futLong)}/${g(r,C.futShort)}), opt call ${fmtNet(g(r,C.callLong),g(r,C.callShort))}, put ${fmtNet(g(r,C.putLong),g(r,C.putShort))}`);\n    const stale = csvDate < prev;\n    oi = `${stale ? 'STALE_OI_WARNING ' : ''}${csvDate} index positioning: ` + parts.join(' | ');\n    const fiiRow = rows.find(r => r[0].trim() === 'FII');\n    if (fiiRow && !stale) fii = {futLong:g(fiiRow,C.futLong), futShort:g(fiiRow,C.futShort), callLong:g(fiiRow,C.callLong), callShort:g(fiiRow,C.callShort), putLong:g(fiiRow,C.putLong), putShort:g(fiiRow,C.putShort)};\n  } catch (e) {}\n}\n\n// Deterministic Flow Score (-1..1), computed in code so the AI can't average real positioning away to 0.\n// GIFT Nifty overnight gap is intentionally omitted: no free, verified data source was found for it.\n// Weighted toward FII futures/options positioning and India VIX; overnight global cues are NOT included\n// numerically here (they stay narrative-only context for the AI), which is how \"weighted higher than\n// overnight cues\" is satisfied.\nlet flowScore = null;\nif (fii) {\n  const futNet = fii.futLong - fii.futShort;\n  const optNet = (fii.callLong - fii.callShort) - (fii.putLong - fii.putShort); // long calls/short puts = bullish\n  const futSignal = Math.tanh(futNet / 150000); // ponytail: fixed scale heuristic from observed OI magnitudes, recalibrate if typical net sizes drift\n  const optSignal = Math.tanh(optNet / 150000);\n  const vixSignal = vixPct == null ? 0 : -Math.tanh(vixPct / 3); // rising VIX = bearish, falling VIX = bullish\n  flowScore = Math.max(-1, Math.min(1, 0.4*futSignal + 0.3*optSignal + 0.3*vixSignal));\n}\nconst regime = flowScore == null ? 'UNKNOWN' : flowScore > 0.15 ? 'BULLISH' : flowScore < -0.15 ? 'BEARISH' : 'NEUTRAL';\n\nconst system = `You are a careful Indian equity analyst. Use ONLY the given data. Never invent numbers or catalysts.\nReturn one \"news\" entry for EVERY news item, same id.\n- For a specific NSE-listed company, give its exact official NSE trading symbol and company name (never guess or abbreviate; if unsure or if it is a new/recent listing, return ticker \"\").\n- Never tag a foreign/non-NSE company or generic market/macro/crypto/ranking news to any ticker.\n- Never assert that a company is NOT listed on NSE unless you are certain; if unsure, say the listing status is unconfirmed instead.\n- Copy participant OI direction (NET LONG / NET SHORT) directly from the given labels; never flip or recompute them.\n- A deterministic flow_score (-1 bearish to 1 bullish, from FII positioning and India VIX) and regime label are given below; weigh them alongside cues and news for your index scores, and do not contradict a strong flow_score without a clearly stated reason.\nsentiment is -1 to 1, scoring ONLY the direct, near-term business impact on that Indian company or on the Indian market/index. Use 0 for weather/macro with no direct company link, non-Indian companies, rankings, or mixed/indirect evidence.\nindex scores are -1 to 1 for NIFTY50, SENSEX and BANKNIFTY based on cues, positioning, flow_score and news; give a non-empty one-sentence reason for each; use 0 only if evidence truly balances.\nwhy: max 15 words. risk: max 10 words.\nReply with JSON only:\n{\"summary\":\"3 sentences\",\"index\":{\"NIFTY50\":{\"score\":0,\"reason\":\"\"},\"SENSEX\":{\"score\":0,\"reason\":\"\"},\"BANKNIFTY\":{\"score\":0,\"reason\":\"\"}},\"news\":[{\"id\":1,\"company\":\"\",\"ticker\":\"\",\"sentiment\":0,\"confidence\":\"LOW|MEDIUM|HIGH\",\"why\":\"\",\"risk\":\"\"}]}`;\nconst user = {forecast_for:target, cues, participant_oi:oi, flow_score:flowScore, regime, news:news.map(n => ({id:n.id, title:n.title, text:n.text}))};\nreturn [{json:{news, sources, cues, oi, indices, flowScore, regime, session, target, prev, hm, newsWidened:widened, messages:[{role:'system',content:system},{role:'user',content:JSON.stringify(user)}]}}];\n"},"id":"c98a94d1-af65-469d-a5e5-28d211a7f303","name":"Build prompt","type":"n8n-nodes-base.code","typeVersion":2,"position":[-992,-144]},{"parameters":{"method":"POST","url":"https://openrouter.ai/api/v1/chat/completions","authentication":"genericCredentialType","genericAuthType":"httpBearerAuth","sendBody":true,"specifyBody":"json","jsonBody":"={{ JSON.stringify({\n  models: [\n    'nvidia/nemotron-3.5-super-vl:free',\n    'nvidia/nemotron-3-ultra-550b-a55b:free',\n    'google/gemma-4-26b-a4b-it:free'\n  ],\n  messages: $('Build prompt').first().json.messages,\n  temperature: 0.1,\n  max_tokens: 12000,\n  reasoning: {\n    max_tokens: 3000,\n    exclude: true\n  },\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'market_brief',\n      strict: true,\n      schema: {\n        type: 'object',\n        additionalProperties: false,\n        required: ['summary', 'index', 'news'],\n        properties: {\n          summary: { type: 'string' },\n          index: {\n            type: 'object',\n            additionalProperties: false,\n            required: ['NIFTY50', 'SENSEX', 'BANKNIFTY'],\n            properties: {\n              NIFTY50: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              SENSEX: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              BANKNIFTY: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              }\n            }\n          },\n          news: {\n            type: 'array',\n            items: {\n              type: 'object',\n              additionalProperties: false,\n              required: ['id', 'company', 'ticker', 'sentiment', 'confidence', 'why', 'risk'],\n              properties: {\n                id: { type: 'integer' },\n                company: { type: 'string' },\n                ticker: { type: 'string' },\n                sentiment: { type: 'number' },\n                confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },\n                why: { type: 'string' },\n                risk: { type: 'string' }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}) }}\n","options":{"timeout":300000}},"id":"9f0d0392-8aa9-4e25-979f-2f75ecfbeee4","name":"AI primary","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[-784,-144],"credentials":{"httpBearerAuth":{"id":"ZFs8mTXOutTVlc0a","name":"Openrouter"}},"onError":"continueErrorOutput"},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK', BANKEX:'BSE-BANK.BO'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst raw = $input.first().json.choices?.[0]?.message?.content || '';\nconst data = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1));\nconst total = $('Build prompt').first().json.news.length;\nconst REQ = ['NIFTY50','SENSEX','BANKNIFTY'];\nconst idxProblem = REQ.find(k => {\n  const x = data.index?.[k];\n  return !(x && typeof x.score === 'number' && isFinite(x.score) && typeof x.reason === 'string' && x.reason.trim().length > 0);\n});\nif (!data.summary) throw new Error('Incomplete AI answer: missing summary');\nif (idxProblem) throw new Error(`Incomplete AI answer: missing score or reason for ${idxProblem}`);\nif (!Array.isArray(data.news) || data.news.length < total*0.6) throw new Error(`Incomplete AI answer: only ${data.news?.length||0} of ${total} news items scored`);\nreturn [{json:{data, model:$input.first().json.model}}];\n"},"id":"6f5939be-d87b-493d-81dc-c98dc96bbe97","name":"Validate","type":"n8n-nodes-base.code","typeVersion":2,"position":[-560,-144],"onError":"continueErrorOutput"},{"parameters":{"method":"POST","url":"https://api.groq.com/openai/v1/chat/completions","authentication":"genericCredentialType","genericAuthType":"httpBearerAuth","sendBody":true,"specifyBody":"json","jsonBody":"={{ JSON.stringify({\n  model: 'openai/gpt-oss-20b',\n  messages: $('Build prompt').first().json.messages,\n  temperature: 0.1,\n  max_completion_tokens: 12000,\n  reasoning_effort: 'medium',\n  include_reasoning: false,\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'market_brief',\n      strict: true,\n      schema: {\n        type: 'object',\n        additionalProperties: false,\n        required: ['summary', 'index', 'news'],\n        properties: {\n          summary: { type: 'string' },\n          index: {\n            type: 'object',\n            additionalProperties: false,\n            required: ['NIFTY50', 'SENSEX', 'BANKNIFTY'],\n            properties: {\n              NIFTY50: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              SENSEX: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              BANKNIFTY: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              }\n            }\n          },\n          news: {\n            type: 'array',\n            items: {\n              type: 'object',\n              additionalProperties: false,\n              required: ['id', 'company', 'ticker', 'sentiment', 'confidence', 'why', 'risk'],\n              properties: {\n                id: { type: 'integer' },\n                company: { type: 'string' },\n                ticker: { type: 'string' },\n                sentiment: { type: 'number' },\n                confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },\n                why: { type: 'string' },\n                risk: { type: 'string' }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}) }}\n","options":{"timeout":180000}},"id":"4db9d757-5b2c-47fb-b1a0-1fa98e39460b","name":"AI fallback","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[-560,80],"retryOnFail":true,"waitBetweenTries":5000,"credentials":{"httpBearerAuth":{"id":"cZyGZtQ7CaVzXfE2","name":"GROQ"}}},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK', BANKEX:'BSE-BANK.BO'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst raw = $input.first().json.choices?.[0]?.message?.content || '';\nconst data = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1));\nconst total = $('Build prompt').first().json.news.length;\nconst REQ = ['NIFTY50','SENSEX','BANKNIFTY'];\nconst idxProblem = REQ.find(k => {\n  const x = data.index?.[k];\n  return !(x && typeof x.score === 'number' && isFinite(x.score) && typeof x.reason === 'string' && x.reason.trim().length > 0);\n});\nif (!data.summary) throw new Error('Incomplete AI answer: missing summary');\nif (idxProblem) throw new Error(`Incomplete AI answer: missing score or reason for ${idxProblem}`);\nif (!Array.isArray(data.news) || data.news.length < total*0.6) throw new Error(`Incomplete AI answer: only ${data.news?.length||0} of ${total} news items scored`);\nreturn [{json:{data, model:$input.first().json.model}}];\n"},"id":"113ba998-986f-4bf7-8433-5a4243291e27","name":"Validate fallback","type":"n8n-nodes-base.code","typeVersion":2,"position":[-336,80]},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst HOLIDAYS = ['2026-12-25'];\nconst open = d => ![0,6].includes(new Date(d+'T12:00:00Z').getUTCDay()) && !HOLIDAYS.includes(d);\nconst shift = (d,n) => ist(new Date(d+'T12:00:00+05:30').getTime() + n*86400000);\n\nconst {data, model} = $input.first().json;\nconst {news, sources, cues, oi, indices, flowScore, regime, session, target, prev, hm} = $('Build prompt').first().json;\n\n// item 3: if the Groq fallback ran, say why the primary failed. Code node, so safe to try/catch\n// a $('Node') reference to a node that never executed in this run (continueErrorOutput paths)\nlet fallback_reason = '';\ntry { const e = $('AI primary').first().json; if (e && e.error) fallback_reason = typeof e.error === 'string' ? e.error : (e.error.message || JSON.stringify(e.error)); } catch (e) {}\ntry { const v = $('Validate').first().json; if (v && v.error) fallback_reason = typeof v.error === 'string' ? v.error : (v.error.message || JSON.stringify(v.error)); } catch (e) {}\n\nconst clamp = v => Math.max(-1, Math.min(1, Number(v)||0));\nconst label = s => s > 0.15 ? 'BULLISH' : s < -0.15 ? 'BEARISH' : 'NEUTRAL';\nconst color = s => s > 0.15 ? '#c8f0c8' : s < -0.15 ? '#f6c9c9' : '#eeeeee';\nconst chip = s => `<span style=\"background:${color(s)};padding:2px 6px\">${label(s)} ${s.toFixed(2)}</span>`;\n\n// NSE/BSE expiry rules verified live Dec 2026: Nifty50 weekly=Tue, Sensex weekly=Thu,\n// Bank Nifty is monthly-only (last Tue). Re-verify if the exchanges change this again.\nconst EXPIRY_DOW = {NIFTY50:2, SENSEX:4, BANKNIFTY:2};\nconst MONTHLY = {BANKNIFTY:true};\nconst lastDowOfMonth = (y,m,dow) => { const endDay = new Date(Date.UTC(y,m,0)).getUTCDate(); let d = ist(Date.UTC(y,m-1,endDay,12)); while (new Date(d+'T12:00:00Z').getUTCDay() !== dow) d = shift(d,-1); return d; };\nconst nextExpiry = name => {\n  const dow = EXPIRY_DOW[name]; let d;\n  if (MONTHLY[name]) { const [y,m] = target.split('-').map(Number); d = lastDowOfMonth(y,m,dow); if (d < target) d = lastDowOfMonth(m===12?y+1:y, m===12?1:m+1, dow); }\n  else { d = target; while (new Date(d+'T12:00:00Z').getUTCDay() !== dow) d = shift(d,1); }\n  while (!open(d)) d = shift(d,-1);\n  return d;\n};\nconst tradingDaysUntil = (from,to) => { let n=0, d=from; while (d<to) { d = shift(d,1); if (open(d)) n++; } return n; };\n\n// item: deterministic Flow Score blended 50/50 with the AI's own score, so a strongly directional\n// real tape can't be averaged away to 0.00 the way pure LLM scoring was observed doing.\nconst blendScore = aiScore => flowScore == null ? aiScore : clamp(0.5*aiScore + 0.5*flowScore);\n\nconst pred = {};\nfor (const [name,x] of Object.entries(indices)) {\n  const aiScore = clamp(data.index?.[name]?.score), reason = data.index?.[name]?.reason || '';\n  const score = blendScore(aiScore);\n  if (x.sd == null || x.base == null) { pred[name] = {score, reason, base:x.base!=null?Math.round(x.base):null, pct:null, close:null, low:null, high:null, expiry:null, expPct:null, expLow:null, expHigh:null, note:'insufficient Yahoo history for this index — range not available'}; continue; }\n  const pct = score*x.sd*50;\n  const expiry = nextExpiry(name), n = tradingDaysUntil(target, expiry), sdExp = x.sd*Math.sqrt(Math.max(n,1));\n  const expPct = score*sdExp*50;\n  pred[name] = {score, reason, base:Math.round(x.base), pct:+pct.toFixed(2), close:Math.round(x.base*(1+pct/100)), low:Math.round(x.base*(1+pct/100-x.sd)), high:Math.round(x.base*(1+pct/100+x.sd)),\n    expiry, expPct:+expPct.toFixed(2), expLow:Math.round(x.base*(1+expPct/100-sdExp)), expHigh:Math.round(x.base*(1+expPct/100+sdExp)), note:''};\n}\n\n// item 6/7/11: verify tickers against NSE's own official list and the Nifty 50 membership list (not just the AI's say-so)\nlet nseMap = {};\ntry {\n  const csv = String(await get('https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', 20000));\n  const lines = csv.trim().split('\\n');\n  const header = lines[0].split(',').map(h => h.trim().toUpperCase());\n  const symCol = header.findIndex(h => h === 'SYMBOL'), nameCol = header.findIndex(h => h.startsWith('NAME'));\n  for (const line of lines.slice(1)) { const c = line.split(','); const sym = (c[symCol]||'').trim().toUpperCase(); const name = (c[nameCol]||'').trim(); if (sym) nseMap[sym] = name; }\n} catch (e) {}\nlet nifty50 = new Set();\ntry {\n  const csv = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv'));\n  for (const sym of csv.trim().split('\\n').slice(1).map(l => (l.split(',').at(-3)||'').trim().toUpperCase())) if (sym) nifty50.add(sym);\n} catch (e) {}\n\n// item: known AI ticker-guess aliases for renamed/demerged companies (real company, wrong symbol).\n// Add entries here by hand as new mismatches are found; this is not a general fuzzy matcher.\nconst ALIAS = {MOTHERSUMI:'MOTHERSON', JBMAUTO:'JBMA'};\n\nconst STOP = ['ltd','limited','the','india','indian','company','corp','corporation'];\nconst items = news.map(n => {\n  const a = data.news.find(x => Number(x.id) === n.id) || {};\n  let ticker = String(a.ticker||'').toUpperCase().replace(/\\.NS$/,'').trim();\n  ticker = ALIAS[ticker] || ticker;\n  const listedName = ticker ? nseMap[ticker] : undefined;\n  const onNSE = !!listedName;\n  const hay = `${n.title} ${n.text}`.toLowerCase();\n  const nameWords = String(listedName||'').toLowerCase().split(/\\s+/).filter(w => w.length > 2 && !STOP.includes(w));\n  const verified = onNSE && (hay.includes(ticker.toLowerCase()) || nameWords.some(w => hay.includes(w)));\n  return {...n, ticker, verified, sentiment:clamp(a.sentiment), confidence:a.confidence||'', why:a.why||'', risk:a.risk||''};\n});\nconst stocks = {};\nfor (const n of items.filter(n => n.verified)) (stocks[n.ticker] ||= []).push(n);\n\n// approximate index weights. NSE only publishes exact weights in its monthly factsheet PDF, which is\n// not machine-parseable for free (checked: the PDF's xref table is malformed for automated extraction,\n// and third-party \"weightage\" pages found online turned out to report % of top-10 market cap, not real\n// index weight — e.g. bajajfinserv.in/nifty-weightage, checked 2026-12-24). These 9 are the ones with a\n// genuine, citable Nifty-weight figure; update this table by hand from niftyindices.com's factsheet.\nconst W = {HDFCBANK:11.09,ICICIBANK:9.99,RELIANCE:7.65,BHARTIARTL:5.40,LT:4.07,SBIN:3.98,INFY:3.46,AXISBANK:3.31,KOTAKBANK:3.12};\nconst counterTrend = s => regime === 'BEARISH' && s > 0.15 ? ' ⚠ COUNTER-TREND' : regime === 'BULLISH' && s < -0.15 ? ' ⚠ COUNTER-TREND' : '';\nconst calls = Object.entries(stocks).map(([ticker,list]) => {\n  const s = list.reduce((a,n) => a+n.sentiment,0)/list.length;\n  const impact = !nifty50.has(ticker) ? 'not in Nifty 50' : (W[ticker] !== undefined ? +(s*W[ticker]).toFixed(2) : 'in Nifty 50 (weight unknown)');\n  return {ticker, s:+s.toFixed(2), bias:label(s), count:list.length, impact, list};\n}).sort((a,b) => Math.abs(b.s)-Math.abs(a.s));\n\nconst link = n => `<a href=\"${esc(n.url)}\">${esc(n.title)}</a> <small>(${esc(n.source)})</small>`;\nconst nifty = pred.NIFTY50 || {score:0};\nconst failedSources = Object.entries(sources).filter(([,v]) => v === 'failed').map(([k]) => k);\n\nconst warningsFrag = (failedSources.length || String(oi).startsWith('STALE_OI_WARNING') || fallback_reason)\n  ? `<div style=\"background:#fff3cd;border:1px solid #e0a100;padding:8px;margin-bottom:8px;font-family:Arial\">\n      ${failedSources.length ? `<div>&#9888; Sources failed to load: ${esc(failedSources.join(', '))}</div>` : ''}\n      ${String(oi).startsWith('STALE_OI_WARNING') ? `<div>&#9888; Participant OI data is stale (older than the last completed session).</div>` : ''}\n      ${fallback_reason ? `<div>&#9888; Primary AI failed, used fallback model. Reason: ${esc(fallback_reason)}</div>` : ''}\n    </div>` : '';\nconst macroFrag = `<h2>${session} brief for ${target} (run ${hm} IST)</h2>\n<p><b>Market: </b>${chip(nifty.score)} <small>(regime: ${regime}${flowScore!=null ? ', flow score '+flowScore.toFixed(2) : ''})</small></p><p>${esc(data.summary)}</p>\n<p><b>Cues:</b> ${esc(cues.join(' | '))}<br><b>Positioning:</b> ${esc(oi)}</p>`;\nconst indexTableFrag = `<h3>Expected closing &amp; till-expiry range</h3>${table(\n  ['Index','Sentiment','Last close','Next-session %','Next close','Next range','Expiry','Till-expiry %','Till-expiry range','Reason'],\n  Object.entries(pred).map(([k,p]) => [k, chip(p.score), p.base ?? '-',\n    p.note ? `<i>${esc(p.note)}</i>` : sign(p.pct), p.close ?? '-', p.note ? '-' : `${p.low} to ${p.high}`,\n    p.expiry || '-', p.note ? '-' : sign(p.expPct), p.note ? '-' : `${p.expLow} to ${p.expHigh}`, esc(p.reason)]))}\n<p><small>Score blends the AI's read with a deterministic flow score (FII positioning + India VIX), scaled by 20-day volatility and &radic;time to expiry. Untested, not advice. BANKEX dropped: no Yahoo proxy with usable history was found. Nine large weights used for \"Nifty impact\" below are a static approximation, not live NSE factsheet data.</small></p>`;\nconst stockCatalystsFrag = `<h3>Stock-wise view (${calls.length})</h3>${calls.length ? table(['Stock','Sentiment','Nifty impact','News and reasoning'],\n  calls.map(c => [`<b>${esc(c.ticker)}</b>${counterTrend(c.s)}`, chip(c.s), c.impact, c.list.map(n => `${link(n)}<br>${esc(n.why)} <i>Risk: ${esc(n.risk)}</i> (${esc(n.confidence)})`).join('<br><br>')])) : '<p>No company news could be verified.</p>'}`;\nconst otherNewsFrag = `<h3>Market, sector and unverified news</h3>${table(['Sentiment','News','Why'],\n  items.filter(n => !n.verified).map(n => [chip(n.sentiment), link(n) + (n.ticker ? ` <small>unverified tag: ${esc(n.ticker)}</small>` : ''), esc(n.why)]))}\n<p><small>Sources (fresh items): ${esc(Object.entries(sources).map(([k,v]) => k+': '+v).join(', '))}. Model: ${esc(model)}</small></p>`;\n\nconst row = {date:target, am_time:hm, market_bias:regime === 'UNKNOWN' ? label(nifty.score) : regime, nifty_prev:pred.NIFTY50?.base ?? '',\n  nifty_pred_pct:pred.NIFTY50?.pct ?? '', sensex_pred_pct:pred.SENSEX?.pct ?? '', bnf_pred_pct:pred.BANKNIFTY?.pct ?? '', am_summary:data.summary};\nrow.stocks = JSON.stringify(calls.map(c => ({t:c.ticker, s:c.s, b:c.bias}))).slice(0,45000);\nrow.details = JSON.stringify(items.map(n => ({t:n.ticker, s:n.sentiment, h:n.title, u:n.url}))).slice(0,45000);\nreturn [{json:{frags:{warnings:warningsFrag, macro:macroFrag, indexTable:indexTableFrag, stockCatalysts:stockCatalystsFrag, otherNews:otherNewsFrag}, row, regime}}];\n"},"id":"848a1e69-35be-4858-a858-9afc73740fd3","name":"Morning report","type":"n8n-nodes-base.code","typeVersion":2,"position":[-112,-144]},{"parameters":{"fromEmail":"your-address@gmail.com","toEmail":"your-address@gmail.com","subject":"=Market Brief {{ $now.setZone('Asia/Kolkata').toFormat('dd LLL, HH:mm') }}","html":"={{ $json.html }}","options":{}},"id":"6d52b2b0-1bdc-4799-9e6c-aceb97fa6620","name":"Send brief","type":"n8n-nodes-base.emailSend","typeVersion":2.1,"position":[96,-144],"webhookId":"4a6a99aa-18d2-4a0f-b8d9-e35c378afd27","credentials":{"smtp":{"id":"QkLWGpqEdKKssJD9","name":"SMTP account"}}},{"parameters":{"jsCode":"return [{json:$input.first().json.row}];"},"id":"046e53ee-349e-47c9-98e8-8901309f2ab1","name":"AM row","type":"n8n-nodes-base.code","typeVersion":2,"position":[96,80]},{"parameters":{"operation":"appendOrUpdate","documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":"gid=0","mode":"list","cachedResultName":"Index_Summary","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"},"columns":{"mappingMode":"autoMapInputData","value":{},"matchingColumns":["date"],"schema":[{"id":"date","displayName":"date","required":false,"defaultMatch":true,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"am_time","displayName":"am_time","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"pm_time","displayName":"pm_time","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"market_bias","displayName":"market_bias","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_prev","displayName":"nifty_prev","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_close","displayName":"nifty_close","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_pred_pct","displayName":"nifty_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_actual_pct","displayName":"nifty_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_err_pct","displayName":"nifty_err_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_result","displayName":"nifty_result","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"sensex_pred_pct","displayName":"sensex_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"sensex_actual_pct","displayName":"sensex_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"bnf_pred_pct","displayName":"bnf_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"bnf_actual_pct","displayName":"bnf_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_hit","displayName":"calls_hit","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_miss","displayName":"calls_miss","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_mixed","displayName":"calls_mixed","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"hit_rate_pct","displayName":"hit_rate_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"breadth_adv","displayName":"breadth_adv","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"breadth_dec","displayName":"breadth_dec","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ai_review","displayName":"ai_review","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"am_summary","displayName":"am_summary","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"pm_cause","displayName":"pm_cause","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false}],"attemptToConvertTypes":false,"convertFieldsToString":false},"options":{"cellFormat":"RAW"}},"id":"cdbe0151-c282-4707-a36f-acf29f645a6c","name":"Save AM","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[320,80],"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"rule":{"interval":[{"field":"cronExpression","expression":"0 20 * * 1-5"}]}},"id":"b35a0ac5-67ef-45d8-b893-d5a82b398bbb","name":"8 PM Mon-Fri","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[-1440,368]},{"parameters":{"documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":"gid=0","mode":"list","cachedResultName":"Index_Summary","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"},"options":{}},"id":"8d882015-1a83-47c4-ae46-0e706e37d114","name":"Read log","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[-1216,368],"alwaysOutputData":true,"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst COLPREFIX = {NIFTY50:'nifty', SENSEX:'sensex', BANKNIFTY:'bnf'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst today = ist(Date.now());\nconst idx = {};\nfor (const [k,sym] of Object.entries(IDX)) {\n  try { const b = await bars(sym); if (b.length >= 2 && b.at(-1).day === today) idx[k] = {close:Math.round(b.at(-1).close), pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)}; } catch (e) {}\n}\nif (!idx.NIFTY50) return []; // holiday, or today's data is not ready\nlet symbols;\ntry { symbols = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv')).trim().split('\\n').slice(1).map(l => l.split(',').at(-3).trim()).filter(Boolean); } catch (e) {}\nif (!symbols || symbols.length < 45) symbols = 'ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ICICIBANK ITC INFY INDIGO JSWSTEEL JIOFIN KOTAKBANK LT M&M MARUTI MAXHEALTH NTPC NESTLEIND ONGC POWERGRID RELIANCE SBILIFE SHRIRAMFIN SBIN SUNPHARMA TCS TATACONSUM TMPV TATASTEEL TECHM TITAN TRENT ULTRACEMCO WIPRO'.split(' ');\nconst quote = async t => { try { const b = await bars(t+'.NS'); return b.length >= 2 && b.at(-1).day === today ? {t, pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)} : null; } catch (e) { return null; } };\nconst heat = [];\nfor (let i = 0; i < symbols.length; i += 10) heat.push(...(await Promise.all(symbols.slice(i,i+10).map(quote))).filter(Boolean));\nheat.sort((a,b) => b.pct-a.pct);\n\nconst am = $('Read log').all().map(i => i.json).find(r => r.date === today);\nconst DEADBAND = 0.35; // item: one explicit deadband everywhere (was 0.5 here vs 0.35 for the index gap check)\nconst graded = [], updates = [];\nfor (const c of $input.all().map(i => i.json).filter(r => r.date === today)) {\n  const h = heat.find(x => x.t === c.ticker), q = h || await quote(c.ticker);\n  if (!q) continue;\n  // item: sanity filter for implausible single-day moves (stale/split-adjustment artifacts) instead of grading them as a normal miss\n  if (Math.abs(q.pct) > 8) {\n    if (h) h.exp = c.expected_pct;\n    graded.push({t:c.ticker, b:'ANOMALY', pct:q.pct, verdict:'ANOMALY'});\n    updates.push({...c, actual_pct:q.pct, verdict:'ANOMALY'});\n    continue;\n  }\n  const call = c.expected_pct !== '' && c.expected_pct != null ? Number(c.expected_pct) : Number(c.news_sentiment || 0);\n  const dir = call > 0.1 ? 1 : call < -0.1 ? -1 : 0;\n  const verdict = dir === 0 ? (Math.abs(q.pct) <= DEADBAND ? 'HIT' : 'MISS') : Math.abs(q.pct) <= DEADBAND ? 'MIXED' : Math.sign(q.pct) === dir ? 'HIT' : 'MISS';\n  if (h) h.exp = c.expected_pct;\n  graded.push({t:c.ticker, b:dir > 0 ? 'UP' : dir < 0 ? 'DOWN' : 'FLAT', pct:q.pct, verdict});\n  updates.push({...c, actual_pct:q.pct, verdict});\n}\nconst compare = Object.entries(idx).map(([k,a]) => {\n  const p = am && am[COLPREFIX[k]+'_pred_pct'] !== '' && am[COLPREFIX[k]+'_pred_pct'] != null ? Number(am[COLPREFIX[k]+'_pred_pct']) : null;\n  return {k, ...a, pred:p, gap: p === null ? null : +(a.pct-p).toFixed(2), near: p === null ? 'NO MORNING CALL' : Math.abs(a.pct-p) <= DEADBAND ? 'NEAR' : 'FAR'};\n});\nlet headlines = [];\ntry { headlines = (String(await get('https://news.google.com/rss/search?q=Sensex+Nifty+closing+when:1d&hl=en-IN&gl=IN&ceid=IN:en')).match(/<item>[\\s\\S]*?<\\/item>/g) || []).slice(0,10).map(s => (s.match(/<title>([\\s\\S]*?)<\\/title>/)||[])[1]); } catch (e) {}\nconst movers = [...heat.slice(0,5), ...heat.slice(-5)];\nconst messages = [{role:'system',content:'You review an Indian market forecast. Using ONLY the data, explain in under 150 words the likely causes of the day move and of any gap from the forecast. If the data does not show a cause, say so. Rising India VIX means more fear and risk-off; falling VIX means more risk-on — never call a rising VIX \"risk appetite\" or bullish. Reply with JSON only: {\"explanation\":\"plain text, under 150 words\"}.'},\n  {role:'user',content:JSON.stringify({compare, advances:heat.filter(h=>h.pct>0).length, declines:heat.filter(h=>h.pct<0).length, movers, closing_headlines:headlines, morning_summary:am?.am_summary || 'none'})}];\nreturn [{json:{today, heat, compare, graded, updates, messages}}];\n"},"id":"eef5bfe3-f842-4d5c-a74d-e106a42a7d01","name":"Evening data","type":"n8n-nodes-base.code","typeVersion":2,"position":[-992,368]},{"parameters":{"method":"POST","url":"https://api.groq.com/openai/v1/chat/completions","authentication":"genericCredentialType","genericAuthType":"httpBearerAuth","sendBody":true,"specifyBody":"json","jsonBody":"={{ JSON.stringify({\n  model: 'openai/gpt-oss-20b',\n  messages: [\n    ...$json.messages,\n    { role: 'system', content: 'Respond with valid JSON only.' }\n  ],\n  temperature: 0.1,\n  max_completion_tokens: 12000,\n  reasoning_effort: 'medium',\n  include_reasoning: false,\n  response_format: { type: 'json_object' }\n}) }}\n","options":{"timeout":180000}},"id":"f86a57b2-d334-459b-8506-3872193ee3ce","name":"AI cause","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[-784,368],"credentials":{"httpBearerAuth":{"id":"cZyGZtQ7CaVzXfE2","name":"GROQ"}},"onError":"continueRegularOutput"},{"parameters":{"jsCode":"const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst {today, heat, compare, graded} = $('Evening data').first().json;\n\n// item: AI cause is requested as JSON ({\"explanation\":...}); parse it safely instead of\n// dumping raw JSON into the mail/sheet when the model follows that instruction literally.\nconst rawCause = $input.first().json.choices?.[0]?.message?.content || '';\nlet cause = 'AI explanation unavailable today.';\nif (rawCause) {\n  const stripped = rawCause.replace(/^```(?:json)?\\s*|\\s*```$/g, '').trim();\n  try { const parsed = JSON.parse(stripped); cause = parsed.explanation || stripped; }\n  catch (e) { cause = stripped; }\n}\n\nconst bg = p => p > 2 ? '#2e9e4f' : p > 0.5 ? '#7fd093' : p > 0 ? '#d5f0da' : p > -0.5 ? '#fbdede' : p > -2 ? '#f09a9a' : '#d64545';\nlet grid = '<table cellspacing=\"3\" style=\"font-size:12px\">';\nfor (let i = 0; i < heat.length; i += 5) grid += '<tr>' + heat.slice(i,i+5).map(h => `<td style=\"background:${bg(h.pct)};padding:8px;text-align:center;width:110px;color:#000\"><b>${esc(h.t)}</b><br>${sign(h.pct)}<br><small>${h.exp === undefined || h.exp === '' ? '' : 'predicted ' + sign(h.exp)}</small></td>`).join('') + '</tr>';\ngrid += '</table>';\nconst n = v => graded.filter(g => g.verdict === v).length;\nconst up = heat.filter(h => h.pct > 0).length, down = heat.filter(h => h.pct < 0).length;\nconst hit = n('HIT'), miss = n('MISS'), mixed = n('MIXED'), anomaly = n('ANOMALY');\nconst hitRate = (hit+miss+mixed) ? +(hit/(hit+miss+mixed)*100).toFixed(1) : '';\nconst html = `<div style=\"font-family:Arial;max-width:900px\"><h2>Post-market ${today}</h2>\n<h3>Predicted vs actual</h3>${table(['Index','Predicted','Actual','Gap (points of %)','Close','Result'], compare.map(c => [c.k, c.pred === null ? '-' : sign(c.pred), sign(c.pct), c.gap ?? '-', c.close, c.near]))}\n<h3>Likely causes</h3><p style=\"white-space:pre-wrap\">${esc(cause)}</p><p><small>AI interpretation, not proof.</small></p>\n<h3>Nifty 50 heatmap (${up} up, ${down} down, ${heat.length} loaded)</h3>${grid}\n<h3>Morning stock calls: ${hit} hit, ${miss} miss, ${mixed} mixed${anomaly ? `, ${anomaly} data anomaly (excluded)` : ''}</h3>${graded.length ? table(['Stock','Call','Actual','Result'], graded.map(g => [esc(g.t), g.b, sign(g.pct), g.verdict])) : '<p>No morning calls for today.</p>'}</div>`;\n\nconst nifty = compare.find(c => c.k === 'NIFTY50') || {};\nconst sensex = compare.find(c => c.k === 'SENSEX') || {};\nconst bnf = compare.find(c => c.k === 'BANKNIFTY') || {};\nconst pm_time = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour12:false}).slice(0,5);\nconst row = {date:today, pm_time, nifty_close:nifty.close ?? '', nifty_actual_pct:nifty.pct ?? '', nifty_err_pct:nifty.gap ?? '', nifty_result:nifty.near ?? '',\n  sensex_actual_pct:sensex.pct ?? '', bnf_actual_pct:bnf.pct ?? '', calls_hit:hit, calls_miss:miss, calls_mixed:mixed, hit_rate_pct:hitRate,\n  breadth_adv:up, breadth_dec:down, pm_cause:cause};\nreturn [{json:{html,row}}];\n"},"id":"24756050-b634-440d-bd43-6abd2e48d031","name":"Evening report","type":"n8n-nodes-base.code","typeVersion":2,"position":[-560,368]},{"parameters":{"fromEmail":"your-address@gmail.com","toEmail":"your-address@gmail.com","subject":"=Post-Market {{ $now.setZone('Asia/Kolkata').toFormat('dd LLL yyyy') }}","html":"={{ $json.html }}","options":{}},"id":"cf9f41ef-73a7-4780-92cc-940c28ea40bf","name":"Send recap","type":"n8n-nodes-base.emailSend","typeVersion":2.1,"position":[-336,368],"webhookId":"b70f0d6e-4aa5-4f07-a419-1bc8f03ba891","credentials":{"smtp":{"id":"QkLWGpqEdKKssJD9","name":"SMTP account"}}},{"parameters":{"jsCode":"return [{json:$input.first().json.row}];"},"id":"3fcd0124-dfd6-4b08-9b20-149ed55c474a","name":"PM row","type":"n8n-nodes-base.code","typeVersion":2,"position":[-336,560]},{"parameters":{"operation":"appendOrUpdate","documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":"gid=0","mode":"list","cachedResultName":"Index_Summary","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"},"columns":{"mappingMode":"autoMapInputData","value":{},"matchingColumns":["date"],"schema":[{"id":"date","displayName":"date","required":false,"defaultMatch":true,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"am_time","displayName":"am_time","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"pm_time","displayName":"pm_time","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"market_bias","displayName":"market_bias","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_prev","displayName":"nifty_prev","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_close","displayName":"nifty_close","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_pred_pct","displayName":"nifty_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_actual_pct","displayName":"nifty_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_err_pct","displayName":"nifty_err_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"nifty_result","displayName":"nifty_result","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"sensex_pred_pct","displayName":"sensex_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"sensex_actual_pct","displayName":"sensex_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"bnf_pred_pct","displayName":"bnf_pred_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"bnf_actual_pct","displayName":"bnf_actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_hit","displayName":"calls_hit","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_miss","displayName":"calls_miss","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"calls_mixed","displayName":"calls_mixed","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"hit_rate_pct","displayName":"hit_rate_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"breadth_adv","displayName":"breadth_adv","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"breadth_dec","displayName":"breadth_dec","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ai_review","displayName":"ai_review","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"am_summary","displayName":"am_summary","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"pm_cause","displayName":"pm_cause","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false}],"attemptToConvertTypes":false,"convertFieldsToString":false},"options":{"cellFormat":"RAW"}},"id":"3307f6f0-cf63-44cf-ba2f-36ddd886d188","name":"Save PM","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[-112,560],"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"jsCode":"const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst inp = $input.first().json;\nconst {target} = $('Build prompt').first().json;\nconst regime = inp.regime || 'UNKNOWN';\nconst series = async (sym, range) => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=1d`, 30000)).chart.result[0];\n  const q = x.indicators.quote[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), c:q.close[i], v:q.volume?.[i] || 0})).filter(b => b.c != null && b.day < target);\n};\nconst intraday = async sym => {\n  try {\n    const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=5m`, 30000)).chart.result[0];\n    const q = x.indicators.quote[0];\n    return x.timestamp.map((t,i) => ({day:ist(t*1000), c:q.close[i], v:q.volume?.[i] || 0})).filter(b => b.c != null);\n  } catch (e) { return []; }\n};\nconst ema = (a,n) => a.reduce((e,v) => e + (v-e)*2/(n+1));\nconst rsi = c => { let g=0,l=0; for (let i=1;i<c.length;i++) { const d=c[i]-c[i-1]; g=(g*13+Math.max(d,0))/14; l=(l*13+Math.max(-d,0))/14; } return 100*g/(g+l || 1); };\n\n// 1) all Nifty 50 stocks, last completed session\nlet symbols = [];\ntry { symbols = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv')).trim().split('\\n').slice(1).map(l => l.split(',').at(-3).trim()).filter(Boolean); } catch (e) {}\nif (symbols.length < 45) symbols = 'ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ICICIBANK ITC INFY INDIGO JSWSTEEL JIOFIN KOTAKBANK LT M&M MARUTI MAXHEALTH NTPC NESTLEIND ONGC POWERGRID RELIANCE SBILIFE SHRIRAMFIN SBIN SUNPHARMA TCS TATACONSUM TMPV TATASTEEL TECHM TITAN TRENT ULTRACEMCO WIPRO'.split(' ');\nconst one = async t => {\n  const b = await series(t+'.NS','6mo'), c = b.map(x => x.c), last = b.at(-1);\n  const e9 = ema(c,9), e20 = ema(c,20), e50 = ema(c,50), r = rsi(c), chg = (last.c/c.at(-2)-1)*100;\n  const score = [last.c>e20, e9>e20, r>50, chg>0].reduce((s,x) => s+(x?1:-1), 0);\n  const vol = last.v / (b.slice(-21,-1).reduce((s,x) => s+x.v,0)/20 || 1);\n  const rets = c.slice(-21).map((x,i,a) => i ? x/a[i-1]-1 : null).slice(1);\n  const sd = Math.sqrt(rets.reduce((s,x) => s+x*x,0)/rets.length)*100;\n  const ib = await intraday(t+'.NS');\n  const dayBars = ib.filter(x => x.day === last.day);\n  const vwap = dayBars.length ? +(dayBars.reduce((s,x)=>s+x.c*x.v,0) / (dayBars.reduce((s,x)=>s+x.v,0) || 1)).toFixed(2) : null;\n  return {t, chg:+chg.toFixed(2), r:+r.toFixed(1), vol:+vol.toFixed(2), sd:+sd.toFixed(2), e9:+e9.toFixed(2), e20:+e20.toFixed(2), e50:+e50.toFixed(2), vwap, last:last.c, score};\n};\nconst scan = [];\nfor (let i=0;i<symbols.length;i+=10) scan.push(...(await Promise.allSettled(symbols.slice(i,i+10).map(one))).filter(x => x.status==='fulfilled').map(x => x.value));\nscan.sort((a,b) => b.score-a.score || b.chg-a.chg);\nconst mood = s => s >= 2 ? 'BULLISH' : s <= -2 ? 'BEARISH' : 'MIXED';\nconst count = f => scan.filter(f).length;\nconst breadth = {advancing:count(s=>s.chg>0), declining:count(s=>s.chg<0), bullishTech:count(s=>s.score>0), bearishTech:count(s=>s.score<0), loaded:scan.length};\n\n// 2) probability model for Nifty, tested on data it was not trained on\nlet prob = '<p>Probability model unavailable (not enough data).</p>';\ntry {\n  const n = await series('^NSEI','10y'), us = await series('^GSPC','10y');\n  const c = n.map(x => x.c);\n  const X = [], y = [];\n  let j = 0;\n  const feats = i => {\n    while (j+1 < us.length && us[j+1].day <= n[i].day) j++;\n    const w = c.slice(Math.max(0,i-60), i+1);\n    return [1, (c[i]/c[i-1]-1)*100, (c[i]/c[i-5]-1)*40, (rsi(w)-50)/15, (c[i]/ema(w,20)-1)*50, (us[j].c/us[j-1].c-1)*100];\n  };\n  for (let i=60;i<c.length;i++) { while (j<1) j++; X.push(feats(i)); if (i<c.length-1) y.push(c[i+1]>c[i] ? 1 : 0); }\n  const cut = Math.floor(y.length*0.7), w = [0,0,0,0,0,0];\n  const p = x => 1/(1+Math.exp(-x.reduce((s,v,k) => s+v*w[k], 0)));\n  for (let it=0;it<400;it++) {\n    const g = [0,0,0,0,0,0];\n    for (let i=0;i<cut;i++) { const e = p(X[i])-y[i]; X[i].forEach((v,k) => g[k] += e*v); }\n    w.forEach((v,k) => w[k] -= 0.3*(g[k]/cut + (k ? 0.01*v : 0)));\n  }\n  let ok = 0; for (let i=cut;i<y.length;i++) ok += (p(X[i]) > 0.5) === (y[i] === 1);\n  const acc = ok/(y.length-cut)*100;\n  const upShare = y.slice(cut).reduce((s,v) => s+v,0)/(y.length-cut)*100;\n  const base = Math.max(upShare, 100-upShare);\n  let v = 0; for (let i=1;i<c.length;i++) { const r = Math.log(c[i]/c[i-1]); v = i===1 ? r*r : 0.94*v + 0.06*r*r; }\n  const sd = Math.sqrt(v), last = c.at(-1);\n  prob = table(['Measure','Value'], [\n    ['P(Nifty closes higher)', (p(X.at(-1))*100).toFixed(1)+'%'],\n    ['Model accuracy on unseen data', `${acc.toFixed(1)}% over ${y.length-cut} days`],\n    ['Always guessing the common direction', base.toFixed(1)+'%'],\n    ['Verdict', acc > base+2 ? 'Small edge in this test. Still weak.' : 'NO useful edge. Treat direction as a coin toss.'],\n    ['About 68% range', `${Math.round(last*(1-sd))} to ${Math.round(last*(1+sd))}`],\n    ['About 95% range', `${Math.round(last*(1-1.96*sd))} to ${Math.round(last*(1+1.96*sd))}`]\n  ]);\n} catch (e) {}\n\nconst calls = JSON.parse(inp.row.stocks || '[]'), details = JSON.parse(inp.row.details || '[]');\nconst news = Object.fromEntries(calls.filter(c => c.t).map(c => [c.t, c.s]));\nconst flowScore = $('Build prompt').first().json.flowScore;\n// expected move: technical score (and news when present), plus a small market-beta tilt from the\n// deterministic Flow Score so a one-sided regime actually moves the 50-stock aggregate instead of\n// individual idiosyncratic signals cancelling out to ~0 while still being flagged COUNTER-TREND below.\nfor (const s of scan) { const n = news[s.t]; const base = n === undefined ? 0.5*s.score/4 : 0.3*s.score/4 + 0.7*n; const signal = flowScore == null ? base : base + 0.15*flowScore; s.exp = +(signal*s.sd*0.5).toFixed(2); }\nconst W = {HDFCBANK:11.09,ICICIBANK:9.99,RELIANCE:7.65,BHARTIARTL:5.40,LT:4.07,SBIN:3.98,INFY:3.46,AXISBANK:3.31,KOTAKBANK:3.12};\nconst others = scan.filter(s => !W[s.t]).length;\nconst rest = (100 - scan.reduce((a,s) => a+(W[s.t]||0),0)) / (others || 1);\nconst implied = +(scan.reduce((a,s) => a+s.exp*(W[s.t]||rest),0)/100).toFixed(2);\nconst bg = p => p > 0.5 ? '#7fd093' : p > 0.1 ? '#d5f0da' : p >= -0.1 ? '#eeeeee' : p >= -0.5 ? '#fbdede' : '#f09a9a';\nconst sorted = [...scan].sort((a,b) => b.exp-a.exp);\n// item: Market Regime Gate — flag stock calls that run against the deterministic market regime\nconst counterTrend = s => regime === 'BEARISH' && s.exp > 0.1 ? true : regime === 'BULLISH' && s.exp < -0.1 ? true : false;\nlet grid = '<table cellspacing=\"3\" style=\"font-size:11px\">';\nfor (let i=0;i<sorted.length;i+=5) grid += '<tr>' + sorted.slice(i,i+5).map(s => `<td style=\"background:${bg(s.exp)};color:#000;padding:6px;text-align:center\">${counterTrend(s) ? '<b style=\"color:#a00\">⚠ COUNTER-TREND</b><br>' : ''}<b>${esc(s.t)}</b><br>next ${sign(s.exp)}<br><small>last ${sign(s.chg)}</small></td>`).join('') + '</tr>';\ngrid += '</table>';\nconst ai = inp.row.nifty_pred_pct;\nconst heatmapFrag = `<h3>Expected next session (${esc(target)}) &mdash; 50-stock heatmap</h3>\n<p><b>Nifty from 50 stocks: ${sign(implied)}</b> | Nifty from AI view: ${ai === '' || ai == null ? '-' : sign(ai)} | Regime: ${esc(regime)}</p>\n<p><small>Breadth: ${breadth.advancing} advancing / ${breadth.declining} declining on last session, ${breadth.bullishTech} bullish / ${breadth.bearishTech} bearish on technicals (of ${breadth.loaded} loaded). Untested estimates. Nine large weights are a static approximation and the rest are split equally. Calls marked COUNTER-TREND run against the ${regime} regime and missed more often historically — treat with extra caution.</small></p>${grid}`;\nconst probabilityFrag = `<h3>Nifty probability (statistics, no AI)</h3>${prob}`;\n\nconst rows = new Map();\nconst row = t => { if (!rows.has(t)) rows.set(t, {id:`${target}_${t}`, date:target, ticker:t, in_nifty50:'NO', news_sentiment:'', technical:'', expected_pct:'', actual_pct:'', verdict:'', headline:'', source_url:'', ema9:'', ema20:'', ema50:'', vwap_prev:'', rsi14:'', volatility_20d:'', volume_ratio:''}); return rows.get(t); };\nfor (const s of scan) Object.assign(row(s.t), {in_nifty50:'YES', technical:mood(s.score) + (counterTrend(s) ? ' COUNTER-TREND' : ''), expected_pct:s.exp, ema9:s.e9, ema20:s.e20, ema50:s.e50, vwap_prev:s.vwap ?? '', rsi14:s.r, volatility_20d:s.sd, volume_ratio:s.vol});\nfor (const c of calls.filter(c => c.t)) { const d = details.find(x => x.t === c.t) || {}; Object.assign(row(c.t), {news_sentiment:c.s, headline:d.h || '', source_url:d.u || ''}); }\n\nconst am = {...inp.row}; delete am.stocks; delete am.details;\nconst check = {summary:am.am_summary, ai_nifty_pct:ai, stocks_nifty_pct:implied, cues:$('Build prompt').first().json.cues,\n  news:details.map(d => ({headline:d.h, ticker:d.t, sentiment:d.s}))};\nconst messages = [{role:'system', content:'You audit a market brief before it is sent. Check only the data given: wrong ticker for a headline, sentiment that contradicts its headline, summary claims not supported by headlines or cues, and disagreement between the two Nifty estimates. Reply with JSON only: {\"verdict\":\"PASS|CHECK|UNRELIABLE\",\"issues\":[\"short sentence\"]}. At most 6 issues.'},\n  {role:'user', content:JSON.stringify(check)}];\nreturn [{json:{frags:{...inp.frags, heatmap:heatmapFrag, probability:probabilityFrag}, row:am, stockRows:[...rows.values()], messages}}];\n"},"id":"e73bb8e4-ed96-4385-8477-fb81946d72c4","name":"Quant scan","type":"n8n-nodes-base.code","typeVersion":2,"position":[-16,-320]},{"parameters":{"method":"POST","url":"https://api.groq.com/openai/v1/chat/completions","authentication":"genericCredentialType","genericAuthType":"httpBearerAuth","sendBody":true,"specifyBody":"json","jsonBody":"={{ JSON.stringify({ model: 'openai/gpt-oss-20b', messages: $('Quant scan').first().json.messages, temperature: 0.1, max_completion_tokens: 600, reasoning_effort: 'low', include_reasoning: false, response_format: { type: 'json_object' } }) }}","options":{"timeout":180000}},"id":"71c29a97-6f3d-4e96-bc2e-543b27a885bd","name":"AI evaluator","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[208,-320],"credentials":{"httpBearerAuth":{"id":"cZyGZtQ7CaVzXfE2","name":"GROQ"}},"onError":"continueRegularOutput"},{"parameters":{"jsCode":"const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst d = $('Quant scan').first().json;\nconst VERDICTS = ['PASS','CHECK','UNRELIABLE'];\nlet v = {verdict:'NOT REVIEWED', issues:['The reviewer AI did not return a usable result.']};\ntry {\n  const parsed = JSON.parse($input.first().json.choices[0].message.content);\n  if (VERDICTS.includes(parsed.verdict) && Array.isArray(parsed.issues)) v = parsed;\n  else v = {verdict:'NOT REVIEWED', issues:[`Reviewer AI returned an unexpected shape (verdict=\"${parsed.verdict ?? ''}\")`]};\n} catch (e) { v = {verdict:'NOT REVIEWED', issues:[`Reviewer AI response could not be parsed: ${e.message}`]}; }\nconst reviewFrag = `<div style=\"border:2px solid ${v.verdict === 'PASS' ? '#2e9e4f' : v.verdict === 'NOT REVIEWED' ? '#999' : '#e0a100'};padding:10px;font-family:Arial\"><b>AI review: ${esc(v.verdict)}</b><ul>${(v.issues || []).map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`;\n\n// mail order: warnings, macro summary, 4-index table, 50-stock heatmap, stock catalysts with links, other news, probability block\nconst f = d.frags;\nconst html = `<div style=\"font-family:Arial;max-width:900px\">${reviewFrag}${f.warnings}${f.macro}${f.indexTable}${f.heatmap}${f.stockCatalysts}${f.otherNews}${f.probability}</div>`;\nreturn [{json:{html, row:{...d.row, ai_review:v.verdict}, stockRows:d.stockRows}}];\n"},"id":"af31a803-e358-4b22-a196-5557406e2b2e","name":"Final mail","type":"n8n-nodes-base.code","typeVersion":2,"position":[432,-320]},{"parameters":{"jsCode":"return $input.first().json.stockRows.map(json => ({json}));"},"id":"fa93c00b-8e44-46da-9cad-b181fe255006","name":"Stock rows","type":"n8n-nodes-base.code","typeVersion":2,"position":[96,288]},{"parameters":{"operation":"appendOrUpdate","documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":1001,"mode":"list","cachedResultName":"Stock_Signals","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"},"columns":{"mappingMode":"autoMapInputData","value":{},"matchingColumns":["id"],"schema":[{"id":"id","displayName":"id","required":false,"defaultMatch":true,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"date","displayName":"date","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ticker","displayName":"ticker","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"in_nifty50","displayName":"in_nifty50","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"news_sentiment","displayName":"news_sentiment","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"technical","displayName":"technical","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"expected_pct","displayName":"expected_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"actual_pct","displayName":"actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"verdict","displayName":"verdict","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"headline","displayName":"headline","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"source_url","displayName":"source_url","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema9","displayName":"ema9","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema20","displayName":"ema20","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema50","displayName":"ema50","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"vwap_prev","displayName":"vwap_prev","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"rsi14","displayName":"rsi14","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"volatility_20d","displayName":"volatility_20d","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"volume_ratio","displayName":"volume_ratio","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false}],"attemptToConvertTypes":false,"convertFieldsToString":false},"options":{"cellFormat":"RAW"}},"id":"1b73c979-e62a-4f24-8636-570db4812854","name":"Save stocks","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[320,288],"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":1001,"mode":"list","cachedResultName":"Stock_Signals","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"},"options":{}},"id":"b5e5d83f-3875-4703-ac73-da956b67984f","name":"Read stocks","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[-1104,560],"alwaysOutputData":true,"executeOnce":true,"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"jsCode":"return $('Evening data').first().json.updates.map(json => { const {row_number, ...r} = json; return {json:r}; });"},"id":"73f6ae8e-ac3b-42d5-8cf3-a6dde6aae56e","name":"Result rows","type":"n8n-nodes-base.code","typeVersion":2,"position":[-336,736]},{"parameters":{"operation":"appendOrUpdate","documentId":{"__rl":true,"value":"YOUR_GOOGLE_SHEET_ID_HERE","mode":"list","cachedResultName":"Markets","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"},"sheetName":{"__rl":true,"value":1001,"mode":"list","cachedResultName":"Stock_Signals","cachedResultUrl":"https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"},"columns":{"mappingMode":"autoMapInputData","value":{},"matchingColumns":["id"],"schema":[{"id":"id","displayName":"id","required":false,"defaultMatch":true,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"date","displayName":"date","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ticker","displayName":"ticker","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"in_nifty50","displayName":"in_nifty50","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"news_sentiment","displayName":"news_sentiment","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"technical","displayName":"technical","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"expected_pct","displayName":"expected_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"actual_pct","displayName":"actual_pct","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"verdict","displayName":"verdict","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"headline","displayName":"headline","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"source_url","displayName":"source_url","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema9","displayName":"ema9","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema20","displayName":"ema20","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"ema50","displayName":"ema50","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"vwap_prev","displayName":"vwap_prev","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"rsi14","displayName":"rsi14","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"volatility_20d","displayName":"volatility_20d","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false},{"id":"volume_ratio","displayName":"volume_ratio","required":false,"defaultMatch":false,"display":true,"type":"string","canBeUsedToMatch":true,"removed":false}],"attemptToConvertTypes":false,"convertFieldsToString":false},"options":{"cellFormat":"RAW"}},"id":"c46a9065-3bba-4a5a-aafc-73a68bda18d4","name":"Save results","type":"n8n-nodes-base.googleSheets","typeVersion":4.5,"position":[-112,736],"credentials":{"googleSheetsOAuth2Api":{"id":"qHJS2tpPgvV9DJjp","name":"Google Sheets account"}}},{"parameters":{"content":"## Overview & Purpose\n\nMarket Brief v6 produces two automated reports a day for Indian equities (NIFTY 50, SENSEX, BANK NIFTY): a **morning pre-market brief** and an **evening post-market recap** that grades the morning's predictions against what actually happened.\n\nEvery number in the output — index predictions, stock technicals, OI positioning, grading — is computed in **code** from live NSE/Yahoo/RSS data. The AI models only interpret and narrate; they never supply the underlying numbers.\n\n### Schedule\n- **Morning branch** — `30 7 * * 1-5` (7:30 AM IST, Mon–Fri), via `7:30 Mon-Fri`\n- **Evening branch** — `0 20 * * 1-5` (8:00 PM IST, Mon–Fri), via `8 PM Mon-Fri`\n- **Manual test** — `Test AM` runs the morning branch on demand. No manual trigger exists for the evening branch — see the troubleshooting note.\n","height":560,"width":600,"color":4},"id":"sticky-guide-1","name":"Guide 1","type":"n8n-nodes-base.stickyNote","typeVersion":1,"position":[-1440,950]},{"parameters":{"content":"## Morning Branch (7:30 AM)\n\n```\nTest AM / 7:30 Mon-Fri -> Feeds -> Build prompt\n  -> AI primary (OpenRouter)\n       -> Validate --------------------> Morning report\n       -> AI fallback (Groq) -> Validate fallback -^\n  -> Quant scan -> AI evaluator (Groq) -> Final mail\n       -> Send brief\n       -> AM row -> Save AM\n       -> Stock rows -> Save stocks\n```\n\n- **Build prompt** — dedupes news, computes the deterministic **Flow Score** (FII positioning + India VIX), parses OI.\n- **Morning report** — blends AI score with Flow Score, verifies tickers against NSE's live list, applies the **Market Regime Gate** (flags counter-trend calls).\n- **Quant scan** — EMA/RSI/VWAP/volatility on all 50 Nifty stocks, plus a statistical Nifty probability model.\n- **AI evaluator** — independent second opinion that audits the brief before it sends.\n\n### Fallback routing\n`AI primary` and `Validate` both run with `onError: continueErrorOutput`. An OpenRouter failure *or* an incomplete/malformed response routes to `AI fallback` (Groq). If `Validate fallback` also fails, there is **no further fallback** — the run stops rather than send a report built on missing data.\n","height":560,"width":600,"color":6},"id":"sticky-guide-2","name":"Guide 2","type":"n8n-nodes-base.stickyNote","typeVersion":1,"position":[-800,950]},{"parameters":{"content":"## Evening Branch (8:00 PM)\n\n```\n8 PM Mon-Fri -> Read log -> Read stocks\n  -> Evening data -> AI cause (Groq) -> Evening report\n       -> Send recap\n       -> PM row -> Save PM\n       -> Result rows -> Save results\n```\n\n- **Read log** — reads `Index_Summary` for today's morning predictions.\n- **Read stocks** — reads `Stock_Signals` for today's per-stock calls.\n- **Evening data** — grades every call HIT / MISS / MIXED / **ANOMALY** against one **±0.35% deadband**; any single-day move over 8% is flagged ANOMALY instead of graded.\n- **AI cause** — explains the day's move and any forecast gap in plain language.\n- **Evening report** — safely parses the AI response (never leaks raw JSON), builds the heatmap and predicted-vs-actual table.\n\n`Index_Summary` is **one row per day** (keyed on `date`) — the evening branch *updates* the same row the morning branch wrote, it doesn't add a new one.\n","height":560,"width":600,"color":5},"id":"sticky-guide-3","name":"Guide 3","type":"n8n-nodes-base.stickyNote","typeVersion":1,"position":[-160,950]},{"parameters":{"content":"## Integrations & Troubleshooting\n\n**APIs:** OpenRouter (primary), Groq (fallback + AI cause + AI evaluator), Gmail SMTP, Google Sheets, NSE/Yahoo/RSS feeds.\n\n**Sheets:** `Index_Summary` (1 row/day, key `date`) and `Stock_Signals` (1 row/stock/day, key `id` = `date_ticker`).\n\n### Known failure points\n- **AI primary → Groq fallback** on every run? Usually an OpenRouter free-tier rate limit — check the email's warning banner for the reason.\n- **Groq `json_object` 400 error** — the word \"JSON\" must appear somewhere in the prompt, or Groq rejects the request.\n- **Evening branch reads the morning's sheet row.** If the morning branch never ran that day (holiday, failure, inactive), the recap shows \"NO MORNING CALL\" instead of crashing.\n- **No Yahoo bar for today** → `Evening data` returns nothing on purpose (holiday, or run too early) — no email, no write, by design.\n- **\"missing score or reason\" from Validate** — a real data-quality catch, not a bug. If it fires on every run, the model is unreliable for this prompt.\n\n### Verify a run\n1. Check the inbox (`Send brief` / `Send recap`).\n2. Check today's row in `Index_Summary`.\n3. Spot-check a few rows in `Stock_Signals`.\n4. Check the n8n execution list for red (stopped early) vs green.\n","height":560,"width":600,"color":7},"id":"sticky-guide-4","name":"Guide 4","type":"n8n-nodes-base.stickyNote","typeVersion":1,"position":[480,950]}],"connections":{"Test AM":{"main":[[{"node":"Feeds","type":"main","index":0}]]},"7:30 Mon-Fri":{"main":[[{"node":"Feeds","type":"main","index":0}]]},"Feeds":{"main":[[{"node":"Build prompt","type":"main","index":0}]]},"Build prompt":{"main":[[{"node":"AI primary","type":"main","index":0}]]},"AI primary":{"main":[[{"node":"Validate","type":"main","index":0}],[{"node":"AI fallback","type":"main","index":0}]]},"Validate":{"main":[[{"node":"Morning report","type":"main","index":0}],[{"node":"AI fallback","type":"main","index":0}]]},"AI fallback":{"main":[[{"node":"Validate fallback","type":"main","index":0}]]},"Validate fallback":{"main":[[{"node":"Morning report","type":"main","index":0}]]},"Morning report":{"main":[[{"node":"Quant scan","type":"main","index":0}]]},"AM row":{"main":[[{"node":"Save AM","type":"main","index":0}]]},"8 PM Mon-Fri":{"main":[[{"node":"Read log","type":"main","index":0}]]},"Read log":{"main":[[{"node":"Read stocks","type":"main","index":0}]]},"Evening data":{"main":[[{"node":"AI cause","type":"main","index":0}]]},"AI cause":{"main":[[{"node":"Evening report","type":"main","index":0}]]},"Evening report":{"main":[[{"node":"Send recap","type":"main","index":0},{"node":"PM row","type":"main","index":0},{"node":"Result rows","type":"main","index":0}]]},"PM row":{"main":[[{"node":"Save PM","type":"main","index":0}]]},"Quant scan":{"main":[[{"node":"AI evaluator","type":"main","index":0}]]},"AI evaluator":{"main":[[{"node":"Final mail","type":"main","index":0}]]},"Final mail":{"main":[[{"node":"Send brief","type":"main","index":0},{"node":"AM row","type":"main","index":0},{"node":"Stock rows","type":"main","index":0}]]},"Stock rows":{"main":[[{"node":"Save stocks","type":"main","index":0}]]},"Read stocks":{"main":[[{"node":"Evening data","type":"main","index":0}]]},"Result rows":{"main":[[{"node":"Save results","type":"main","index":0}]]}},"settings":{"executionOrder":"v1","binaryMode":"separate"},"staticData":{"node:7:30 Mon-Fri":{"recurrenceRules":[null],"recurrenceRuleSignatures":[null]},"node:8 PM Mon-Fri":{"recurrenceRules":[null],"recurrenceRuleSignatures":[null]}},"meta":{"templateCredsSetupCompleted":true,"instanceId":"7cc4acfe43f6cd1d35c249a7a506c9a0fbadf09975749c95e6e2342308272657"},"nodeGroups":[],"pinData":{},"versionId":"06f056d0-1092-4d6a-a98a-363dfbb443bb","activeVersionId":"06f056d0-1092-4d6a-a98a-363dfbb443bb","versionCounter":198,"triggerCount":2,"sourceWorkflowId":null,"tags":[],"shared":[{"updatedAt":"2026-12-23T10:14:41.333Z","createdAt":"2026-12-23T10:14:41.333Z","role":"workflow:owner","workflowId":"rcfiNxfgXARI4qg9","projectId":"ZGowOy7iTf3thskw","project":{"updatedAt":"2026-12-23T10:09:07.453Z","createdAt":"2026-12-23T10:07:55.557Z","id":"ZGowOy7iTf3thskw","name":"OM CHOKSI <omchoksi108@gmail.com>","type":"personal","icon":null,"description":null,"customTelemetryTags":[],"creatorId":"a18b8d0c-30bd-46b7-85e0-a163fc8ef95f"}}],"versionMetadata":{"name":null,"description":null}}]
+[
+  {
+    "updatedAt": "2026-12-24T06:16:13.087Z",
+    "createdAt": "2026-12-23T10:14:41.330Z",
+    "id": "rcfiNxfgXARI4qg9",
+    "name": "Market Brief v6",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {},
+        "id": "f2bf0c49-e259-4cac-ae9b-9725fd038277",
+        "name": "Test AM",
+        "type": "n8n-nodes-base.manualTrigger",
+        "typeVersion": 1,
+        "position": [
+          -1440,
+          -144
+        ]
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "30 7 * * 1-5"
+              }
+            ]
+          }
+        },
+        "id": "e09f3e73-02d7-4e2b-9eab-d32c828ca738",
+        "name": "7:30 Mon-Fri",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          -1440,
+          48
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "return [[\"CNBC-TV18\", \"https://news.google.com/rss/search?q=site:cnbctv18.com+market+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"ET Stocks\", \"https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms\"], [\"ET Markets\", \"https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms\"], [\"Mint Markets\", \"https://www.livemint.com/rss/markets\"], [\"Mint Companies\", \"https://www.livemint.com/rss/companies\"], [\"BusinessLine\", \"https://www.thehindubusinessline.com/markets/feeder/default.rss\"], [\"Business Standard\", \"https://www.business-standard.com/rss/markets-106.rss\"], [\"Google results/orders\", \"https://news.google.com/rss/search?q=NSE+shares+results+OR+order+OR+stake+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"Google Nifty\", \"https://news.google.com/rss/search?q=Nifty+50+stocks+when:1d&hl=en-IN&gl=IN&ceid=IN:en\"], [\"NSE Announcements\", \"https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml\"]].map(([name,url]) => ({json:{name,url}}));\n"
+        },
+        "id": "45f4bfcf-c2a9-4092-b600-473237e694db",
+        "name": "Feeds",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -1216,
+          -144
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst fmtNet = (l, s) => {\n  if (l == null || s == null) return 'n/a';\n  const net = l - s;\n  return `${net > 0 ? 'NET LONG' : net < 0 ? 'NET SHORT' : 'FLAT'} ${net > 0 ? '+' : ''}${net}`;\n};\nconst HOLIDAYS = ['2026-12-25']; // add NSE holidays\nconst open = d => ![0,6].includes(new Date(d+'T12:00:00Z').getUTCDay()) && !HOLIDAYS.includes(d);\nconst shift = (d,n) => ist(new Date(d+'T12:00:00+05:30').getTime() + n*86400000);\nconst today = ist(Date.now());\nconst hm = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour12:false}).slice(0,5);\nlet target = today, session = hm < '09:15' ? 'PRE-MARKET' : 'LIVE MARKET';\nif (!open(today) || hm >= '15:30') { session = 'NEXT SESSION'; target = shift(today,1); while (!open(target)) target = shift(target,1); }\nlet prev = shift(target,-1); while (!open(prev)) prev = shift(prev,-1);\nconst since = new Date(prev+'T15:30:00+05:30').getTime();\nconst since48 = since - 24*3600*1000; // item: widen 24h further (to 48h total back from target) if the strict window yields nothing\n\nconst JUNK = /share price|live nse|stock price & chart|upstox|hdfc sky|download pdf|holiday calendar|market holidays|multibagger|stocks to buy|stock ideas|rich list|forbes/i;\nconst MONTHS = 'jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t|tember)?|oct(ober)?|nov(ember)?|dec(ember)?';\nconst BG = new RegExp(`\\\\b(in|since|during)\\\\s+(${MONTHS})\\\\b|\\\\b(${MONTHS})\\\\s+20\\\\d{2}\\\\b|\\\\bCY\\\\s?-?\\\\d{2}(?:\\\\d{2})?\\\\b|\\\\bFY\\\\s?-?\\\\d{2}(?:\\\\d{2})?\\\\b|\\\\b(in|by|for|during)\\\\s+20\\\\d{2}\\\\b`, 'i');\n\nconst sources = {}, lists = [], seen = new Set();\nfor (const {json:{name,url}} of $input.all()) {\n  try {\n    const xml = String(await get(url));\n    const tag = (s,t) => ((s.match(new RegExp(`<${t}[^>]*>([\\\\s\\\\S]*?)</${t}>`)) || [])[1] || '').replace(/<!\\[CDATA\\[|\\]\\]>/g,'').replace(/&lt;.*?&gt;|<[^>]*>/g,' ').replace(/&amp;/g,'&').replace(/&#39;|&apos;/g,\"'\").replace(/&quot;/g,'\"').replace(/&nbsp;/g,' ').trim();\n    const items = (xml.match(/<item[\\s>][\\s\\S]*?<\\/item>/g) || []).map(s => ({source:name, title:tag(s,'title'), text:tag(s,'description').slice(0,140), url:tag(s,'link'), time:new Date(tag(s,'pubDate')).getTime(), fresh:false, image:(s.match(/<(?:media:content|enclosure)[^>]*url=[\"']([^\"']+)/) || [])[1] || ''}))\n      .filter(n => n.title && n.time > since48 && !/^US (markets|stocks)/i.test(n.title))\n      .filter(n => !JUNK.test(n.title) && !JUNK.test(n.text) && !BG.test(n.title) && !BG.test(n.text))\n      .filter(n => { const k = n.title.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,50); return !seen.has(k) && seen.add(k); })\n      .sort((a,b) => b.time-a.time);\n    for (const n of items) n.fresh = n.time > since;\n    sources[name] = items.length; lists.push(items);\n  } catch (e) { sources[name] = 'failed'; }\n}\n\nconst STOPWORDS = new Set('the a an of to in on at for and or is are was were with by from as its it this that will has have had after before over under into out up down rupee rupees crore lakh shares share list lists debut premium'.split(' '));\nconst sigWords = s => new Set(String(s).toLowerCase().replace(/[^a-z0-9%.\\s]/g,' ').split(/\\s+/).filter(w => w.length > 2 && !STOPWORDS.has(w)));\nconst numbers = s => new Set((String(s).match(/\\d+\\.\\d+%?|\\d+%|\\d{3,}/g) || []));\nconst jaccard = (a,b) => { const i=[...a].filter(x=>b.has(x)).length; const u=new Set([...a,...b]).size; return u ? i/u : 0; };\nconst dedupe = items => {\n  const flat = items.slice().sort((a,b) => b.time-a.time);\n  const unique = [];\n  for (const it of flat) {\n    const w = sigWords(it.title), n = numbers(it.title+' '+it.text);\n    const dupe = unique.some(k => { const sharedNum = [...n].some(x => k.n.has(x)); const j = jaccard(w,k.w); return sharedNum ? j >= 0.15 : j >= 0.45; });\n    if (!dupe) unique.push({...it, w, n});\n  }\n  return unique;\n};\n// item: fresh-only pool first; if 0 items survive, widen to the 48h pool instead of throwing\nconst buildNews = pool => {\n  const keepKeys = new Set(dedupe(pool).map(u => u.source+'|'+u.title));\n  const dedupedLists = lists.map(l => l.filter(n => keepKeys.has(n.source+'|'+n.title) && pool.includes(n)));\n  const out = [];\n  for (let i = 0; out.length < 25 && dedupedLists.some(l => l[i]); i++) for (const l of dedupedLists) if (l[i] && out.length < 25) out.push({id:out.length+1, ...l[i]});\n  return out;\n};\nlet news = buildNews(lists.flat().filter(n => n.fresh));\nlet widened = false;\nif (!news.length) { news = buildNews(lists.flat()); widened = true; }\nif (!news.length) throw new Error('No news at all (even 48h window): '+JSON.stringify(sources));\n\nconst cues = [];\nlet vixPct = null;\nfor (const [name,sym] of [['S&P 500','^GSPC'],['Nasdaq','^IXIC'],['Nikkei','^N225'],['Hang Seng','^HSI'],['Brent','BZ=F'],['USDINR','INR=X'],['India VIX','^INDIAVIX']]) {\n  try { const b = await bars(sym); const pct = (b.at(-1).close/b.at(-2).close-1)*100; cues.push(`${name}: ${sign(pct)}`); if (name === 'India VIX') vixPct = pct; } catch (e) {}\n}\nconst indices = {};\nfor (const [name,sym] of Object.entries(IDX)) {\n  try {\n    const b = (await bars(sym)).filter(x => x.day < target).slice(-21);\n    if (b.length < 2) { indices[name] = {base: b.at(-1)?.close ?? null, sd: null}; continue; }\n    const r = b.slice(1).map((x,i) => x.close/b[i].close-1);\n    indices[name] = {base:b.at(-1).close, sd:Math.sqrt(r.reduce((s,v)=>s+v*v,0)/r.length)};\n  } catch (e) {}\n}\n\nlet oi = 'unavailable';\nlet fii = null; // structured FII numbers for the deterministic Flow Score\nfor (let back = 1; back <= 5 && oi === 'unavailable'; back++) {\n  const day = shift(today,-back), [y,m,d] = day.split('-');\n  try {\n    const csv = String(await get(`https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_${d}${m}${y}.csv`));\n    const lines = csv.split('\\n').map(l => l.replace(/\\r$/,''));\n    const dm = lines[0].match(/as on ([A-Za-z]{3,}\\.?\\s+\\d{1,2},?\\s+\\d{4})/i);\n    let csvDate = day;\n    if (dm) { const parsed = new Date(dm[1]); if (!isNaN(parsed)) csvDate = ist(parsed); }\n    const header = (lines[1] || '').split(',').map(h => h.trim());\n    const col = n => header.findIndex(h => h.toLowerCase() === n.toLowerCase());\n    const C = {futLong:col('Future Index Long'), futShort:col('Future Index Short'), callLong:col('Option Index Call Long'), putLong:col('Option Index Put Long'), callShort:col('Option Index Call Short'), putShort:col('Option Index Put Short')};\n    const rows = lines.slice(2).map(l => l.split(',')).filter(c => /^(Client|DII|FII|Pro)$/.test((c[0]||'').trim()));\n    if (!rows.length) continue;\n    const g = (r,i) => i >= 0 ? (Number(r[i]) || 0) : null;\n    const parts = rows.map(r => `${r[0].trim()} fut ${fmtNet(g(r,C.futLong),g(r,C.futShort))} (L/S ${g(r,C.futLong)}/${g(r,C.futShort)}), opt call ${fmtNet(g(r,C.callLong),g(r,C.callShort))}, put ${fmtNet(g(r,C.putLong),g(r,C.putShort))}`);\n    const stale = csvDate < prev;\n    oi = `${stale ? 'STALE_OI_WARNING ' : ''}${csvDate} index positioning: ` + parts.join(' | ');\n    const fiiRow = rows.find(r => r[0].trim() === 'FII');\n    if (fiiRow && !stale) fii = {futLong:g(fiiRow,C.futLong), futShort:g(fiiRow,C.futShort), callLong:g(fiiRow,C.callLong), callShort:g(fiiRow,C.callShort), putLong:g(fiiRow,C.putLong), putShort:g(fiiRow,C.putShort)};\n  } catch (e) {}\n}\n\n// Deterministic Flow Score (-1..1), computed in code so the AI can't average real positioning away to 0.\n// GIFT Nifty overnight gap is intentionally omitted: no free, verified data source was found for it.\n// Weighted toward FII futures/options positioning and India VIX; overnight global cues are NOT included\n// numerically here (they stay narrative-only context for the AI), which is how \"weighted higher than\n// overnight cues\" is satisfied.\nlet flowScore = null;\nif (fii) {\n  const futNet = fii.futLong - fii.futShort;\n  const optNet = (fii.callLong - fii.callShort) - (fii.putLong - fii.putShort); // long calls/short puts = bullish\n  const futSignal = Math.tanh(futNet / 150000); // ponytail: fixed scale heuristic from observed OI magnitudes, recalibrate if typical net sizes drift\n  const optSignal = Math.tanh(optNet / 150000);\n  const vixSignal = vixPct == null ? 0 : -Math.tanh(vixPct / 3); // rising VIX = bearish, falling VIX = bullish\n  flowScore = Math.max(-1, Math.min(1, 0.4*futSignal + 0.3*optSignal + 0.3*vixSignal));\n}\nconst regime = flowScore == null ? 'UNKNOWN' : flowScore > 0.15 ? 'BULLISH' : flowScore < -0.15 ? 'BEARISH' : 'NEUTRAL';\n\nconst system = `You are a careful Indian equity analyst. Use ONLY the given data. Never invent numbers or catalysts.\nReturn one \"news\" entry for EVERY news item, same id.\n- For a specific NSE-listed company, give its exact official NSE trading symbol and company name (never guess or abbreviate; if unsure or if it is a new/recent listing, return ticker \"\").\n- Never tag a foreign/non-NSE company or generic market/macro/crypto/ranking news to any ticker.\n- Never assert that a company is NOT listed on NSE unless you are certain; if unsure, say the listing status is unconfirmed instead.\n- Copy participant OI direction (NET LONG / NET SHORT) directly from the given labels; never flip or recompute them.\n- A deterministic flow_score (-1 bearish to 1 bullish, from FII positioning and India VIX) and regime label are given below; weigh them alongside cues and news for your index scores, and do not contradict a strong flow_score without a clearly stated reason.\nsentiment is -1 to 1, scoring ONLY the direct, near-term business impact on that Indian company or on the Indian market/index. Use 0 for weather/macro with no direct company link, non-Indian companies, rankings, or mixed/indirect evidence.\nindex scores are -1 to 1 for NIFTY50, SENSEX and BANKNIFTY based on cues, positioning, flow_score and news; give a non-empty one-sentence reason for each; use 0 only if evidence truly balances.\nwhy: max 15 words. risk: max 10 words.\nReply with JSON only:\n{\"summary\":\"3 sentences\",\"index\":{\"NIFTY50\":{\"score\":0,\"reason\":\"\"},\"SENSEX\":{\"score\":0,\"reason\":\"\"},\"BANKNIFTY\":{\"score\":0,\"reason\":\"\"}},\"news\":[{\"id\":1,\"company\":\"\",\"ticker\":\"\",\"sentiment\":0,\"confidence\":\"LOW|MEDIUM|HIGH\",\"why\":\"\",\"risk\":\"\"}]}`;\nconst user = {forecast_for:target, cues, participant_oi:oi, flow_score:flowScore, regime, news:news.map(n => ({id:n.id, title:n.title, text:n.text}))};\nreturn [{json:{news, sources, cues, oi, indices, flowScore, regime, session, target, prev, hm, newsWidened:widened, messages:[{role:'system',content:system},{role:'user',content:JSON.stringify(user)}]}}];\n"
+        },
+        "id": "c98a94d1-af65-469d-a5e5-28d211a7f303",
+        "name": "Build prompt",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -992,
+          -144
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://openrouter.ai/api/v1/chat/completions",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBearerAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({\n  models: [\n    'nvidia/nemotron-3.5-super-vl:free',\n    'nvidia/nemotron-3-ultra-550b-a55b:free',\n    'google/gemma-4-26b-a4b-it:free'\n  ],\n  messages: $('Build prompt').first().json.messages,\n  temperature: 0.1,\n  max_tokens: 12000,\n  reasoning: {\n    max_tokens: 3000,\n    exclude: true\n  },\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'market_brief',\n      strict: true,\n      schema: {\n        type: 'object',\n        additionalProperties: false,\n        required: ['summary', 'index', 'news'],\n        properties: {\n          summary: { type: 'string' },\n          index: {\n            type: 'object',\n            additionalProperties: false,\n            required: ['NIFTY50', 'SENSEX', 'BANKNIFTY'],\n            properties: {\n              NIFTY50: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              SENSEX: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              BANKNIFTY: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              }\n            }\n          },\n          news: {\n            type: 'array',\n            items: {\n              type: 'object',\n              additionalProperties: false,\n              required: ['id', 'company', 'ticker', 'sentiment', 'confidence', 'why', 'risk'],\n              properties: {\n                id: { type: 'integer' },\n                company: { type: 'string' },\n                ticker: { type: 'string' },\n                sentiment: { type: 'number' },\n                confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },\n                why: { type: 'string' },\n                risk: { type: 'string' }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}) }}\n",
+          "options": {
+            "timeout": 300000
+          }
+        },
+        "id": "9f0d0392-8aa9-4e25-979f-2f75ecfbeee4",
+        "name": "AI primary",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -784,
+          -144
+        ],
+        "credentials": {
+          "httpBearerAuth": {
+            "id": "ZFs8mTXOutTVlc0a",
+            "name": "Openrouter"
+          }
+        },
+        "onError": "continueErrorOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK', BANKEX:'BSE-BANK.BO'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst raw = $input.first().json.choices?.[0]?.message?.content || '';\nconst data = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1));\nconst total = $('Build prompt').first().json.news.length;\nconst REQ = ['NIFTY50','SENSEX','BANKNIFTY'];\nconst idxProblem = REQ.find(k => {\n  const x = data.index?.[k];\n  return !(x && typeof x.score === 'number' && isFinite(x.score) && typeof x.reason === 'string' && x.reason.trim().length > 0);\n});\nif (!data.summary) throw new Error('Incomplete AI answer: missing summary');\nif (idxProblem) throw new Error(`Incomplete AI answer: missing score or reason for ${idxProblem}`);\nif (!Array.isArray(data.news) || data.news.length < total*0.6) throw new Error(`Incomplete AI answer: only ${data.news?.length||0} of ${total} news items scored`);\nreturn [{json:{data, model:$input.first().json.model}}];\n"
+        },
+        "id": "6f5939be-d87b-493d-81dc-c98dc96bbe97",
+        "name": "Validate",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -560,
+          -144
+        ],
+        "onError": "continueErrorOutput"
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.groq.com/openai/v1/chat/completions",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBearerAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({\n  model: 'openai/gpt-oss-20b',\n  messages: $('Build prompt').first().json.messages,\n  temperature: 0.1,\n  max_completion_tokens: 12000,\n  reasoning_effort: 'medium',\n  include_reasoning: false,\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'market_brief',\n      strict: true,\n      schema: {\n        type: 'object',\n        additionalProperties: false,\n        required: ['summary', 'index', 'news'],\n        properties: {\n          summary: { type: 'string' },\n          index: {\n            type: 'object',\n            additionalProperties: false,\n            required: ['NIFTY50', 'SENSEX', 'BANKNIFTY'],\n            properties: {\n              NIFTY50: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              SENSEX: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              },\n              BANKNIFTY: {\n                type: 'object',\n                additionalProperties: false,\n                required: ['score', 'reason'],\n                properties: { score: { type: 'number' }, reason: { type: 'string' } }\n              }\n            }\n          },\n          news: {\n            type: 'array',\n            items: {\n              type: 'object',\n              additionalProperties: false,\n              required: ['id', 'company', 'ticker', 'sentiment', 'confidence', 'why', 'risk'],\n              properties: {\n                id: { type: 'integer' },\n                company: { type: 'string' },\n                ticker: { type: 'string' },\n                sentiment: { type: 'number' },\n                confidence: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH'] },\n                why: { type: 'string' },\n                risk: { type: 'string' }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}) }}\n",
+          "options": {
+            "timeout": 180000
+          }
+        },
+        "id": "4db9d757-5b2c-47fb-b1a0-1fa98e39460b",
+        "name": "AI fallback",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -560,
+          80
+        ],
+        "retryOnFail": true,
+        "waitBetweenTries": 5000,
+        "credentials": {
+          "httpBearerAuth": {
+            "id": "cZyGZtQ7CaVzXfE2",
+            "name": "GROQ"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK', BANKEX:'BSE-BANK.BO'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst raw = $input.first().json.choices?.[0]?.message?.content || '';\nconst data = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1));\nconst total = $('Build prompt').first().json.news.length;\nconst REQ = ['NIFTY50','SENSEX','BANKNIFTY'];\nconst idxProblem = REQ.find(k => {\n  const x = data.index?.[k];\n  return !(x && typeof x.score === 'number' && isFinite(x.score) && typeof x.reason === 'string' && x.reason.trim().length > 0);\n});\nif (!data.summary) throw new Error('Incomplete AI answer: missing summary');\nif (idxProblem) throw new Error(`Incomplete AI answer: missing score or reason for ${idxProblem}`);\nif (!Array.isArray(data.news) || data.news.length < total*0.6) throw new Error(`Incomplete AI answer: only ${data.news?.length||0} of ${total} news items scored`);\nreturn [{json:{data, model:$input.first().json.model}}];\n"
+        },
+        "id": "113ba998-986f-4bf7-8433-5a4243291e27",
+        "name": "Validate fallback",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -336,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst HOLIDAYS = ['2026-12-25'];\nconst open = d => ![0,6].includes(new Date(d+'T12:00:00Z').getUTCDay()) && !HOLIDAYS.includes(d);\nconst shift = (d,n) => ist(new Date(d+'T12:00:00+05:30').getTime() + n*86400000);\n\nconst {data, model} = $input.first().json;\nconst {news, sources, cues, oi, indices, flowScore, regime, session, target, prev, hm} = $('Build prompt').first().json;\n\n// item 3: if the Groq fallback ran, say why the primary failed. Code node, so safe to try/catch\n// a $('Node') reference to a node that never executed in this run (continueErrorOutput paths)\nlet fallback_reason = '';\ntry { const e = $('AI primary').first().json; if (e && e.error) fallback_reason = typeof e.error === 'string' ? e.error : (e.error.message || JSON.stringify(e.error)); } catch (e) {}\ntry { const v = $('Validate').first().json; if (v && v.error) fallback_reason = typeof v.error === 'string' ? v.error : (v.error.message || JSON.stringify(v.error)); } catch (e) {}\n\nconst clamp = v => Math.max(-1, Math.min(1, Number(v)||0));\nconst label = s => s > 0.15 ? 'BULLISH' : s < -0.15 ? 'BEARISH' : 'NEUTRAL';\nconst color = s => s > 0.15 ? '#c8f0c8' : s < -0.15 ? '#f6c9c9' : '#eeeeee';\nconst chip = s => `<span style=\"background:${color(s)};padding:2px 6px\">${label(s)} ${s.toFixed(2)}</span>`;\n\n// NSE/BSE expiry rules verified live Dec 2026: Nifty50 weekly=Tue, Sensex weekly=Thu,\n// Bank Nifty is monthly-only (last Tue). Re-verify if the exchanges change this again.\nconst EXPIRY_DOW = {NIFTY50:2, SENSEX:4, BANKNIFTY:2};\nconst MONTHLY = {BANKNIFTY:true};\nconst lastDowOfMonth = (y,m,dow) => { const endDay = new Date(Date.UTC(y,m,0)).getUTCDate(); let d = ist(Date.UTC(y,m-1,endDay,12)); while (new Date(d+'T12:00:00Z').getUTCDay() !== dow) d = shift(d,-1); return d; };\nconst nextExpiry = name => {\n  const dow = EXPIRY_DOW[name]; let d;\n  if (MONTHLY[name]) { const [y,m] = target.split('-').map(Number); d = lastDowOfMonth(y,m,dow); if (d < target) d = lastDowOfMonth(m===12?y+1:y, m===12?1:m+1, dow); }\n  else { d = target; while (new Date(d+'T12:00:00Z').getUTCDay() !== dow) d = shift(d,1); }\n  while (!open(d)) d = shift(d,-1);\n  return d;\n};\nconst tradingDaysUntil = (from,to) => { let n=0, d=from; while (d<to) { d = shift(d,1); if (open(d)) n++; } return n; };\n\n// item: deterministic Flow Score blended 50/50 with the AI's own score, so a strongly directional\n// real tape can't be averaged away to 0.00 the way pure LLM scoring was observed doing.\nconst blendScore = aiScore => flowScore == null ? aiScore : clamp(0.5*aiScore + 0.5*flowScore);\n\nconst pred = {};\nfor (const [name,x] of Object.entries(indices)) {\n  const aiScore = clamp(data.index?.[name]?.score), reason = data.index?.[name]?.reason || '';\n  const score = blendScore(aiScore);\n  if (x.sd == null || x.base == null) { pred[name] = {score, reason, base:x.base!=null?Math.round(x.base):null, pct:null, close:null, low:null, high:null, expiry:null, expPct:null, expLow:null, expHigh:null, note:'insufficient Yahoo history for this index — range not available'}; continue; }\n  const pct = score*x.sd*50;\n  const expiry = nextExpiry(name), n = tradingDaysUntil(target, expiry), sdExp = x.sd*Math.sqrt(Math.max(n,1));\n  const expPct = score*sdExp*50;\n  pred[name] = {score, reason, base:Math.round(x.base), pct:+pct.toFixed(2), close:Math.round(x.base*(1+pct/100)), low:Math.round(x.base*(1+pct/100-x.sd)), high:Math.round(x.base*(1+pct/100+x.sd)),\n    expiry, expPct:+expPct.toFixed(2), expLow:Math.round(x.base*(1+expPct/100-sdExp)), expHigh:Math.round(x.base*(1+expPct/100+sdExp)), note:''};\n}\n\n// item 6/7/11: verify tickers against NSE's own official list and the Nifty 50 membership list (not just the AI's say-so)\nlet nseMap = {};\ntry {\n  const csv = String(await get('https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv', 20000));\n  const lines = csv.trim().split('\\n');\n  const header = lines[0].split(',').map(h => h.trim().toUpperCase());\n  const symCol = header.findIndex(h => h === 'SYMBOL'), nameCol = header.findIndex(h => h.startsWith('NAME'));\n  for (const line of lines.slice(1)) { const c = line.split(','); const sym = (c[symCol]||'').trim().toUpperCase(); const name = (c[nameCol]||'').trim(); if (sym) nseMap[sym] = name; }\n} catch (e) {}\nlet nifty50 = new Set();\ntry {\n  const csv = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv'));\n  for (const sym of csv.trim().split('\\n').slice(1).map(l => (l.split(',').at(-3)||'').trim().toUpperCase())) if (sym) nifty50.add(sym);\n} catch (e) {}\n\n// item: known AI ticker-guess aliases for renamed/demerged companies (real company, wrong symbol).\n// Add entries here by hand as new mismatches are found; this is not a general fuzzy matcher.\nconst ALIAS = {MOTHERSUMI:'MOTHERSON', JBMAUTO:'JBMA'};\n\nconst STOP = ['ltd','limited','the','india','indian','company','corp','corporation'];\nconst items = news.map(n => {\n  const a = data.news.find(x => Number(x.id) === n.id) || {};\n  let ticker = String(a.ticker||'').toUpperCase().replace(/\\.NS$/,'').trim();\n  ticker = ALIAS[ticker] || ticker;\n  const listedName = ticker ? nseMap[ticker] : undefined;\n  const onNSE = !!listedName;\n  const hay = `${n.title} ${n.text}`.toLowerCase();\n  const nameWords = String(listedName||'').toLowerCase().split(/\\s+/).filter(w => w.length > 2 && !STOP.includes(w));\n  const verified = onNSE && (hay.includes(ticker.toLowerCase()) || nameWords.some(w => hay.includes(w)));\n  return {...n, ticker, verified, sentiment:clamp(a.sentiment), confidence:a.confidence||'', why:a.why||'', risk:a.risk||''};\n});\nconst stocks = {};\nfor (const n of items.filter(n => n.verified)) (stocks[n.ticker] ||= []).push(n);\n\n// approximate index weights. NSE only publishes exact weights in its monthly factsheet PDF, which is\n// not machine-parseable for free (checked: the PDF's xref table is malformed for automated extraction,\n// and third-party \"weightage\" pages found online turned out to report % of top-10 market cap, not real\n// index weight — e.g. bajajfinserv.in/nifty-weightage, checked 2026-12-24). These 9 are the ones with a\n// genuine, citable Nifty-weight figure; update this table by hand from niftyindices.com's factsheet.\nconst W = {HDFCBANK:11.09,ICICIBANK:9.99,RELIANCE:7.65,BHARTIARTL:5.40,LT:4.07,SBIN:3.98,INFY:3.46,AXISBANK:3.31,KOTAKBANK:3.12};\nconst counterTrend = s => regime === 'BEARISH' && s > 0.15 ? ' ⚠ COUNTER-TREND' : regime === 'BULLISH' && s < -0.15 ? ' ⚠ COUNTER-TREND' : '';\nconst calls = Object.entries(stocks).map(([ticker,list]) => {\n  const s = list.reduce((a,n) => a+n.sentiment,0)/list.length;\n  const impact = !nifty50.has(ticker) ? 'not in Nifty 50' : (W[ticker] !== undefined ? +(s*W[ticker]).toFixed(2) : 'in Nifty 50 (weight unknown)');\n  return {ticker, s:+s.toFixed(2), bias:label(s), count:list.length, impact, list};\n}).sort((a,b) => Math.abs(b.s)-Math.abs(a.s));\n\nconst link = n => `<a href=\"${esc(n.url)}\">${esc(n.title)}</a> <small>(${esc(n.source)})</small>`;\nconst nifty = pred.NIFTY50 || {score:0};\nconst failedSources = Object.entries(sources).filter(([,v]) => v === 'failed').map(([k]) => k);\n\nconst warningsFrag = (failedSources.length || String(oi).startsWith('STALE_OI_WARNING') || fallback_reason)\n  ? `<div style=\"background:#fff3cd;border:1px solid #e0a100;padding:8px;margin-bottom:8px;font-family:Arial\">\n      ${failedSources.length ? `<div>&#9888; Sources failed to load: ${esc(failedSources.join(', '))}</div>` : ''}\n      ${String(oi).startsWith('STALE_OI_WARNING') ? `<div>&#9888; Participant OI data is stale (older than the last completed session).</div>` : ''}\n      ${fallback_reason ? `<div>&#9888; Primary AI failed, used fallback model. Reason: ${esc(fallback_reason)}</div>` : ''}\n    </div>` : '';\nconst macroFrag = `<h2>${session} brief for ${target} (run ${hm} IST)</h2>\n<p><b>Market: </b>${chip(nifty.score)} <small>(regime: ${regime}${flowScore!=null ? ', flow score '+flowScore.toFixed(2) : ''})</small></p><p>${esc(data.summary)}</p>\n<p><b>Cues:</b> ${esc(cues.join(' | '))}<br><b>Positioning:</b> ${esc(oi)}</p>`;\nconst indexTableFrag = `<h3>Expected closing &amp; till-expiry range</h3>${table(\n  ['Index','Sentiment','Last close','Next-session %','Next close','Next range','Expiry','Till-expiry %','Till-expiry range','Reason'],\n  Object.entries(pred).map(([k,p]) => [k, chip(p.score), p.base ?? '-',\n    p.note ? `<i>${esc(p.note)}</i>` : sign(p.pct), p.close ?? '-', p.note ? '-' : `${p.low} to ${p.high}`,\n    p.expiry || '-', p.note ? '-' : sign(p.expPct), p.note ? '-' : `${p.expLow} to ${p.expHigh}`, esc(p.reason)]))}\n<p><small>Score blends the AI's read with a deterministic flow score (FII positioning + India VIX), scaled by 20-day volatility and &radic;time to expiry. Untested, not advice. BANKEX dropped: no Yahoo proxy with usable history was found. Nine large weights used for \"Nifty impact\" below are a static approximation, not live NSE factsheet data.</small></p>`;\nconst stockCatalystsFrag = `<h3>Stock-wise view (${calls.length})</h3>${calls.length ? table(['Stock','Sentiment','Nifty impact','News and reasoning'],\n  calls.map(c => [`<b>${esc(c.ticker)}</b>${counterTrend(c.s)}`, chip(c.s), c.impact, c.list.map(n => `${link(n)}<br>${esc(n.why)} <i>Risk: ${esc(n.risk)}</i> (${esc(n.confidence)})`).join('<br><br>')])) : '<p>No company news could be verified.</p>'}`;\nconst otherNewsFrag = `<h3>Market, sector and unverified news</h3>${table(['Sentiment','News','Why'],\n  items.filter(n => !n.verified).map(n => [chip(n.sentiment), link(n) + (n.ticker ? ` <small>unverified tag: ${esc(n.ticker)}</small>` : ''), esc(n.why)]))}\n<p><small>Sources (fresh items): ${esc(Object.entries(sources).map(([k,v]) => k+': '+v).join(', '))}. Model: ${esc(model)}</small></p>`;\n\nconst row = {date:target, am_time:hm, market_bias:regime === 'UNKNOWN' ? label(nifty.score) : regime, nifty_prev:pred.NIFTY50?.base ?? '',\n  nifty_pred_pct:pred.NIFTY50?.pct ?? '', sensex_pred_pct:pred.SENSEX?.pct ?? '', bnf_pred_pct:pred.BANKNIFTY?.pct ?? '', am_summary:data.summary};\nrow.stocks = JSON.stringify(calls.map(c => ({t:c.ticker, s:c.s, b:c.bias}))).slice(0,45000);\nrow.details = JSON.stringify(items.map(n => ({t:n.ticker, s:n.sentiment, h:n.title, u:n.url}))).slice(0,45000);\nreturn [{json:{frags:{warnings:warningsFrag, macro:macroFrag, indexTable:indexTableFrag, stockCatalysts:stockCatalystsFrag, otherNews:otherNewsFrag}, row, regime}}];\n"
+        },
+        "id": "848a1e69-35be-4858-a858-9afc73740fd3",
+        "name": "Morning report",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -112,
+          -144
+        ]
+      },
+      {
+        "parameters": {
+          "fromEmail": "your-address@gmail.com",
+          "toEmail": "your-address@gmail.com",
+          "subject": "=Market Brief {{ $now.setZone('Asia/Kolkata').toFormat('dd LLL, HH:mm') }}",
+          "html": "={{ $json.html }}",
+          "options": {}
+        },
+        "id": "6d52b2b0-1bdc-4799-9e6c-aceb97fa6620",
+        "name": "Send brief",
+        "type": "n8n-nodes-base.emailSend",
+        "typeVersion": 2.1,
+        "position": [
+          96,
+          -144
+        ],
+        "webhookId": "4a6a99aa-18d2-4a0f-b8d9-e35c378afd27",
+        "credentials": {
+          "smtp": {
+            "id": "QkLWGpqEdKKssJD9",
+            "name": "SMTP account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "return [{json:$input.first().json.row}];"
+        },
+        "id": "046e53ee-349e-47c9-98e8-8901309f2ab1",
+        "name": "AM row",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          96,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": "gid=0",
+            "mode": "list",
+            "cachedResultName": "Index_Summary",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "date"
+            ],
+            "schema": [
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_time",
+                "displayName": "am_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_time",
+                "displayName": "pm_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "market_bias",
+                "displayName": "market_bias",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_prev",
+                "displayName": "nifty_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_close",
+                "displayName": "nifty_close",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_pred_pct",
+                "displayName": "nifty_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_actual_pct",
+                "displayName": "nifty_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_err_pct",
+                "displayName": "nifty_err_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_result",
+                "displayName": "nifty_result",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_pred_pct",
+                "displayName": "sensex_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_actual_pct",
+                "displayName": "sensex_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_pred_pct",
+                "displayName": "bnf_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_actual_pct",
+                "displayName": "bnf_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_hit",
+                "displayName": "calls_hit",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_miss",
+                "displayName": "calls_miss",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_mixed",
+                "displayName": "calls_mixed",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "hit_rate_pct",
+                "displayName": "hit_rate_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_adv",
+                "displayName": "breadth_adv",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_dec",
+                "displayName": "breadth_dec",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ai_review",
+                "displayName": "ai_review",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_summary",
+                "displayName": "am_summary",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_cause",
+                "displayName": "pm_cause",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "cdbe0151-c282-4707-a36f-acf29f645a6c",
+        "name": "Save AM",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          320,
+          80
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "cronExpression",
+                "expression": "0 20 * * 1-5"
+              }
+            ]
+          }
+        },
+        "id": "b35a0ac5-67ef-45d8-b893-d5a82b398bbb",
+        "name": "8 PM Mon-Fri",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          -1440,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": "gid=0",
+            "mode": "list",
+            "cachedResultName": "Index_Summary",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"
+          },
+          "options": {}
+        },
+        "id": "8d882015-1a83-47c4-ae46-0e706e37d114",
+        "name": "Read log",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -1216,
+          368
+        ],
+        "alwaysOutputData": true,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst bars = async sym => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2mo&interval=1d`)).chart.result[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), close:x.indicators.quote[0].close[i]})).filter(b => b.close != null);\n};\nconst IDX = {NIFTY50:'^NSEI', SENSEX:'^BSESN', BANKNIFTY:'^NSEBANK'};\nconst COLPREFIX = {NIFTY50:'nifty', SENSEX:'sensex', BANKNIFTY:'bnf'};\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst today = ist(Date.now());\nconst idx = {};\nfor (const [k,sym] of Object.entries(IDX)) {\n  try { const b = await bars(sym); if (b.length >= 2 && b.at(-1).day === today) idx[k] = {close:Math.round(b.at(-1).close), pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)}; } catch (e) {}\n}\nif (!idx.NIFTY50) return []; // holiday, or today's data is not ready\nlet symbols;\ntry { symbols = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv')).trim().split('\\n').slice(1).map(l => l.split(',').at(-3).trim()).filter(Boolean); } catch (e) {}\nif (!symbols || symbols.length < 45) symbols = 'ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ICICIBANK ITC INFY INDIGO JSWSTEEL JIOFIN KOTAKBANK LT M&M MARUTI MAXHEALTH NTPC NESTLEIND ONGC POWERGRID RELIANCE SBILIFE SHRIRAMFIN SBIN SUNPHARMA TCS TATACONSUM TMPV TATASTEEL TECHM TITAN TRENT ULTRACEMCO WIPRO'.split(' ');\nconst quote = async t => { try { const b = await bars(t+'.NS'); return b.length >= 2 && b.at(-1).day === today ? {t, pct:+((b.at(-1).close/b.at(-2).close-1)*100).toFixed(2)} : null; } catch (e) { return null; } };\nconst heat = [];\nfor (let i = 0; i < symbols.length; i += 10) heat.push(...(await Promise.all(symbols.slice(i,i+10).map(quote))).filter(Boolean));\nheat.sort((a,b) => b.pct-a.pct);\n\nconst am = $('Read log').all().map(i => i.json).find(r => r.date === today);\nconst DEADBAND = 0.35; // item: one explicit deadband everywhere (was 0.5 here vs 0.35 for the index gap check)\nconst graded = [], updates = [];\nfor (const c of $input.all().map(i => i.json).filter(r => r.date === today)) {\n  const h = heat.find(x => x.t === c.ticker), q = h || await quote(c.ticker);\n  if (!q) continue;\n  // item: sanity filter for implausible single-day moves (stale/split-adjustment artifacts) instead of grading them as a normal miss\n  if (Math.abs(q.pct) > 8) {\n    if (h) h.exp = c.expected_pct;\n    graded.push({t:c.ticker, b:'ANOMALY', pct:q.pct, verdict:'ANOMALY'});\n    updates.push({...c, actual_pct:q.pct, verdict:'ANOMALY'});\n    continue;\n  }\n  const call = c.expected_pct !== '' && c.expected_pct != null ? Number(c.expected_pct) : Number(c.news_sentiment || 0);\n  const dir = call > 0.1 ? 1 : call < -0.1 ? -1 : 0;\n  const verdict = dir === 0 ? (Math.abs(q.pct) <= DEADBAND ? 'HIT' : 'MISS') : Math.abs(q.pct) <= DEADBAND ? 'MIXED' : Math.sign(q.pct) === dir ? 'HIT' : 'MISS';\n  if (h) h.exp = c.expected_pct;\n  graded.push({t:c.ticker, b:dir > 0 ? 'UP' : dir < 0 ? 'DOWN' : 'FLAT', pct:q.pct, verdict});\n  updates.push({...c, actual_pct:q.pct, verdict});\n}\nconst compare = Object.entries(idx).map(([k,a]) => {\n  const p = am && am[COLPREFIX[k]+'_pred_pct'] !== '' && am[COLPREFIX[k]+'_pred_pct'] != null ? Number(am[COLPREFIX[k]+'_pred_pct']) : null;\n  return {k, ...a, pred:p, gap: p === null ? null : +(a.pct-p).toFixed(2), near: p === null ? 'NO MORNING CALL' : Math.abs(a.pct-p) <= DEADBAND ? 'NEAR' : 'FAR'};\n});\nlet headlines = [];\ntry { headlines = (String(await get('https://news.google.com/rss/search?q=Sensex+Nifty+closing+when:1d&hl=en-IN&gl=IN&ceid=IN:en')).match(/<item>[\\s\\S]*?<\\/item>/g) || []).slice(0,10).map(s => (s.match(/<title>([\\s\\S]*?)<\\/title>/)||[])[1]); } catch (e) {}\nconst movers = [...heat.slice(0,5), ...heat.slice(-5)];\nconst messages = [{role:'system',content:'You review an Indian market forecast. Using ONLY the data, explain in under 150 words the likely causes of the day move and of any gap from the forecast. If the data does not show a cause, say so. Rising India VIX means more fear and risk-off; falling VIX means more risk-on — never call a rising VIX \"risk appetite\" or bullish. Reply with JSON only: {\"explanation\":\"plain text, under 150 words\"}.'},\n  {role:'user',content:JSON.stringify({compare, advances:heat.filter(h=>h.pct>0).length, declines:heat.filter(h=>h.pct<0).length, movers, closing_headlines:headlines, morning_summary:am?.am_summary || 'none'})}];\nreturn [{json:{today, heat, compare, graded, updates, messages}}];\n"
+        },
+        "id": "eef5bfe3-f842-4d5c-a74d-e106a42a7d01",
+        "name": "Evening data",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -992,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.groq.com/openai/v1/chat/completions",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBearerAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({\n  model: 'openai/gpt-oss-20b',\n  messages: [\n    ...$json.messages,\n    { role: 'system', content: 'Respond with valid JSON only.' }\n  ],\n  temperature: 0.1,\n  max_completion_tokens: 12000,\n  reasoning_effort: 'medium',\n  include_reasoning: false,\n  response_format: { type: 'json_object' }\n}) }}\n",
+          "options": {
+            "timeout": 180000
+          }
+        },
+        "id": "f86a57b2-d334-459b-8506-3872193ee3ce",
+        "name": "AI cause",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          -784,
+          368
+        ],
+        "credentials": {
+          "httpBearerAuth": {
+            "id": "cZyGZtQ7CaVzXfE2",
+            "name": "GROQ"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst {today, heat, compare, graded} = $('Evening data').first().json;\n\n// item: AI cause is requested as JSON ({\"explanation\":...}); parse it safely instead of\n// dumping raw JSON into the mail/sheet when the model follows that instruction literally.\nconst rawCause = $input.first().json.choices?.[0]?.message?.content || '';\nlet cause = 'AI explanation unavailable today.';\nif (rawCause) {\n  const stripped = rawCause.replace(/^```(?:json)?\\s*|\\s*```$/g, '').trim();\n  try { const parsed = JSON.parse(stripped); cause = parsed.explanation || stripped; }\n  catch (e) { cause = stripped; }\n}\n\nconst bg = p => p > 2 ? '#2e9e4f' : p > 0.5 ? '#7fd093' : p > 0 ? '#d5f0da' : p > -0.5 ? '#fbdede' : p > -2 ? '#f09a9a' : '#d64545';\nlet grid = '<table cellspacing=\"3\" style=\"font-size:12px\">';\nfor (let i = 0; i < heat.length; i += 5) grid += '<tr>' + heat.slice(i,i+5).map(h => `<td style=\"background:${bg(h.pct)};padding:8px;text-align:center;width:110px;color:#000\"><b>${esc(h.t)}</b><br>${sign(h.pct)}<br><small>${h.exp === undefined || h.exp === '' ? '' : 'predicted ' + sign(h.exp)}</small></td>`).join('') + '</tr>';\ngrid += '</table>';\nconst n = v => graded.filter(g => g.verdict === v).length;\nconst up = heat.filter(h => h.pct > 0).length, down = heat.filter(h => h.pct < 0).length;\nconst hit = n('HIT'), miss = n('MISS'), mixed = n('MIXED'), anomaly = n('ANOMALY');\nconst hitRate = (hit+miss+mixed) ? +(hit/(hit+miss+mixed)*100).toFixed(1) : '';\nconst html = `<div style=\"font-family:Arial;max-width:900px\"><h2>Post-market ${today}</h2>\n<h3>Predicted vs actual</h3>${table(['Index','Predicted','Actual','Gap (points of %)','Close','Result'], compare.map(c => [c.k, c.pred === null ? '-' : sign(c.pred), sign(c.pct), c.gap ?? '-', c.close, c.near]))}\n<h3>Likely causes</h3><p style=\"white-space:pre-wrap\">${esc(cause)}</p><p><small>AI interpretation, not proof.</small></p>\n<h3>Nifty 50 heatmap (${up} up, ${down} down, ${heat.length} loaded)</h3>${grid}\n<h3>Morning stock calls: ${hit} hit, ${miss} miss, ${mixed} mixed${anomaly ? `, ${anomaly} data anomaly (excluded)` : ''}</h3>${graded.length ? table(['Stock','Call','Actual','Result'], graded.map(g => [esc(g.t), g.b, sign(g.pct), g.verdict])) : '<p>No morning calls for today.</p>'}</div>`;\n\nconst nifty = compare.find(c => c.k === 'NIFTY50') || {};\nconst sensex = compare.find(c => c.k === 'SENSEX') || {};\nconst bnf = compare.find(c => c.k === 'BANKNIFTY') || {};\nconst pm_time = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour12:false}).slice(0,5);\nconst row = {date:today, pm_time, nifty_close:nifty.close ?? '', nifty_actual_pct:nifty.pct ?? '', nifty_err_pct:nifty.gap ?? '', nifty_result:nifty.near ?? '',\n  sensex_actual_pct:sensex.pct ?? '', bnf_actual_pct:bnf.pct ?? '', calls_hit:hit, calls_miss:miss, calls_mixed:mixed, hit_rate_pct:hitRate,\n  breadth_adv:up, breadth_dec:down, pm_cause:cause};\nreturn [{json:{html,row}}];\n"
+        },
+        "id": "24756050-b634-440d-bd43-6abd2e48d031",
+        "name": "Evening report",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -560,
+          368
+        ]
+      },
+      {
+        "parameters": {
+          "fromEmail": "your-address@gmail.com",
+          "toEmail": "your-address@gmail.com",
+          "subject": "=Post-Market {{ $now.setZone('Asia/Kolkata').toFormat('dd LLL yyyy') }}",
+          "html": "={{ $json.html }}",
+          "options": {}
+        },
+        "id": "cf9f41ef-73a7-4780-92cc-940c28ea40bf",
+        "name": "Send recap",
+        "type": "n8n-nodes-base.emailSend",
+        "typeVersion": 2.1,
+        "position": [
+          -336,
+          368
+        ],
+        "webhookId": "b70f0d6e-4aa5-4f07-a419-1bc8f03ba891",
+        "credentials": {
+          "smtp": {
+            "id": "QkLWGpqEdKKssJD9",
+            "name": "SMTP account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "return [{json:$input.first().json.row}];"
+        },
+        "id": "3fcd0124-dfd6-4b08-9b20-149ed55c474a",
+        "name": "PM row",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -336,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": "gid=0",
+            "mode": "list",
+            "cachedResultName": "Index_Summary",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=0"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "date"
+            ],
+            "schema": [
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_time",
+                "displayName": "am_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_time",
+                "displayName": "pm_time",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "market_bias",
+                "displayName": "market_bias",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_prev",
+                "displayName": "nifty_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_close",
+                "displayName": "nifty_close",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_pred_pct",
+                "displayName": "nifty_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_actual_pct",
+                "displayName": "nifty_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_err_pct",
+                "displayName": "nifty_err_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "nifty_result",
+                "displayName": "nifty_result",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_pred_pct",
+                "displayName": "sensex_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "sensex_actual_pct",
+                "displayName": "sensex_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_pred_pct",
+                "displayName": "bnf_pred_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "bnf_actual_pct",
+                "displayName": "bnf_actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_hit",
+                "displayName": "calls_hit",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_miss",
+                "displayName": "calls_miss",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "calls_mixed",
+                "displayName": "calls_mixed",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "hit_rate_pct",
+                "displayName": "hit_rate_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_adv",
+                "displayName": "breadth_adv",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "breadth_dec",
+                "displayName": "breadth_dec",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ai_review",
+                "displayName": "ai_review",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "am_summary",
+                "displayName": "am_summary",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "pm_cause",
+                "displayName": "pm_cause",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "3307f6f0-cf63-44cf-ba2f-36ddd886d188",
+        "name": "Save PM",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -112,
+          560
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const get = async (url, ms=15000) => this.helpers.httpRequest({url, headers:{'User-Agent':'Mozilla/5.0'}, timeout:ms});\nconst ist = d => new Date(d).toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst sign = v => (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';\nconst table = (head, rows) => `<table border=\"1\" cellpadding=\"5\" style=\"border-collapse:collapse;font-size:13px\"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;\nconst inp = $input.first().json;\nconst {target} = $('Build prompt').first().json;\nconst regime = inp.regime || 'UNKNOWN';\nconst series = async (sym, range) => {\n  const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${range}&interval=1d`, 30000)).chart.result[0];\n  const q = x.indicators.quote[0];\n  return x.timestamp.map((t,i) => ({day:ist(t*1000), c:q.close[i], v:q.volume?.[i] || 0})).filter(b => b.c != null && b.day < target);\n};\nconst intraday = async sym => {\n  try {\n    const x = (await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=5m`, 30000)).chart.result[0];\n    const q = x.indicators.quote[0];\n    return x.timestamp.map((t,i) => ({day:ist(t*1000), c:q.close[i], v:q.volume?.[i] || 0})).filter(b => b.c != null);\n  } catch (e) { return []; }\n};\nconst ema = (a,n) => a.reduce((e,v) => e + (v-e)*2/(n+1));\nconst rsi = c => { let g=0,l=0; for (let i=1;i<c.length;i++) { const d=c[i]-c[i-1]; g=(g*13+Math.max(d,0))/14; l=(l*13+Math.max(-d,0))/14; } return 100*g/(g+l || 1); };\n\n// 1) all Nifty 50 stocks, last completed session\nlet symbols = [];\ntry { symbols = String(await get('https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv')).trim().split('\\n').slice(1).map(l => l.split(',').at(-3).trim()).filter(Boolean); } catch (e) {}\nif (symbols.length < 45) symbols = 'ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ICICIBANK ITC INFY INDIGO JSWSTEEL JIOFIN KOTAKBANK LT M&M MARUTI MAXHEALTH NTPC NESTLEIND ONGC POWERGRID RELIANCE SBILIFE SHRIRAMFIN SBIN SUNPHARMA TCS TATACONSUM TMPV TATASTEEL TECHM TITAN TRENT ULTRACEMCO WIPRO'.split(' ');\nconst one = async t => {\n  const b = await series(t+'.NS','6mo'), c = b.map(x => x.c), last = b.at(-1);\n  const e9 = ema(c,9), e20 = ema(c,20), e50 = ema(c,50), r = rsi(c), chg = (last.c/c.at(-2)-1)*100;\n  const score = [last.c>e20, e9>e20, r>50, chg>0].reduce((s,x) => s+(x?1:-1), 0);\n  const vol = last.v / (b.slice(-21,-1).reduce((s,x) => s+x.v,0)/20 || 1);\n  const rets = c.slice(-21).map((x,i,a) => i ? x/a[i-1]-1 : null).slice(1);\n  const sd = Math.sqrt(rets.reduce((s,x) => s+x*x,0)/rets.length)*100;\n  const ib = await intraday(t+'.NS');\n  const dayBars = ib.filter(x => x.day === last.day);\n  const vwap = dayBars.length ? +(dayBars.reduce((s,x)=>s+x.c*x.v,0) / (dayBars.reduce((s,x)=>s+x.v,0) || 1)).toFixed(2) : null;\n  return {t, chg:+chg.toFixed(2), r:+r.toFixed(1), vol:+vol.toFixed(2), sd:+sd.toFixed(2), e9:+e9.toFixed(2), e20:+e20.toFixed(2), e50:+e50.toFixed(2), vwap, last:last.c, score};\n};\nconst scan = [];\nfor (let i=0;i<symbols.length;i+=10) scan.push(...(await Promise.allSettled(symbols.slice(i,i+10).map(one))).filter(x => x.status==='fulfilled').map(x => x.value));\nscan.sort((a,b) => b.score-a.score || b.chg-a.chg);\nconst mood = s => s >= 2 ? 'BULLISH' : s <= -2 ? 'BEARISH' : 'MIXED';\nconst count = f => scan.filter(f).length;\nconst breadth = {advancing:count(s=>s.chg>0), declining:count(s=>s.chg<0), bullishTech:count(s=>s.score>0), bearishTech:count(s=>s.score<0), loaded:scan.length};\n\n// 2) probability model for Nifty, tested on data it was not trained on\nlet prob = '<p>Probability model unavailable (not enough data).</p>';\ntry {\n  const n = await series('^NSEI','10y'), us = await series('^GSPC','10y');\n  const c = n.map(x => x.c);\n  const X = [], y = [];\n  let j = 0;\n  const feats = i => {\n    while (j+1 < us.length && us[j+1].day <= n[i].day) j++;\n    const w = c.slice(Math.max(0,i-60), i+1);\n    return [1, (c[i]/c[i-1]-1)*100, (c[i]/c[i-5]-1)*40, (rsi(w)-50)/15, (c[i]/ema(w,20)-1)*50, (us[j].c/us[j-1].c-1)*100];\n  };\n  for (let i=60;i<c.length;i++) { while (j<1) j++; X.push(feats(i)); if (i<c.length-1) y.push(c[i+1]>c[i] ? 1 : 0); }\n  const cut = Math.floor(y.length*0.7), w = [0,0,0,0,0,0];\n  const p = x => 1/(1+Math.exp(-x.reduce((s,v,k) => s+v*w[k], 0)));\n  for (let it=0;it<400;it++) {\n    const g = [0,0,0,0,0,0];\n    for (let i=0;i<cut;i++) { const e = p(X[i])-y[i]; X[i].forEach((v,k) => g[k] += e*v); }\n    w.forEach((v,k) => w[k] -= 0.3*(g[k]/cut + (k ? 0.01*v : 0)));\n  }\n  let ok = 0; for (let i=cut;i<y.length;i++) ok += (p(X[i]) > 0.5) === (y[i] === 1);\n  const acc = ok/(y.length-cut)*100;\n  const upShare = y.slice(cut).reduce((s,v) => s+v,0)/(y.length-cut)*100;\n  const base = Math.max(upShare, 100-upShare);\n  let v = 0; for (let i=1;i<c.length;i++) { const r = Math.log(c[i]/c[i-1]); v = i===1 ? r*r : 0.94*v + 0.06*r*r; }\n  const sd = Math.sqrt(v), last = c.at(-1);\n  prob = table(['Measure','Value'], [\n    ['P(Nifty closes higher)', (p(X.at(-1))*100).toFixed(1)+'%'],\n    ['Model accuracy on unseen data', `${acc.toFixed(1)}% over ${y.length-cut} days`],\n    ['Always guessing the common direction', base.toFixed(1)+'%'],\n    ['Verdict', acc > base+2 ? 'Small edge in this test. Still weak.' : 'NO useful edge. Treat direction as a coin toss.'],\n    ['About 68% range', `${Math.round(last*(1-sd))} to ${Math.round(last*(1+sd))}`],\n    ['About 95% range', `${Math.round(last*(1-1.96*sd))} to ${Math.round(last*(1+1.96*sd))}`]\n  ]);\n} catch (e) {}\n\nconst calls = JSON.parse(inp.row.stocks || '[]'), details = JSON.parse(inp.row.details || '[]');\nconst news = Object.fromEntries(calls.filter(c => c.t).map(c => [c.t, c.s]));\nconst flowScore = $('Build prompt').first().json.flowScore;\n// expected move: technical score (and news when present), plus a small market-beta tilt from the\n// deterministic Flow Score so a one-sided regime actually moves the 50-stock aggregate instead of\n// individual idiosyncratic signals cancelling out to ~0 while still being flagged COUNTER-TREND below.\nfor (const s of scan) { const n = news[s.t]; const base = n === undefined ? 0.5*s.score/4 : 0.3*s.score/4 + 0.7*n; const signal = flowScore == null ? base : base + 0.15*flowScore; s.exp = +(signal*s.sd*0.5).toFixed(2); }\nconst W = {HDFCBANK:11.09,ICICIBANK:9.99,RELIANCE:7.65,BHARTIARTL:5.40,LT:4.07,SBIN:3.98,INFY:3.46,AXISBANK:3.31,KOTAKBANK:3.12};\nconst others = scan.filter(s => !W[s.t]).length;\nconst rest = (100 - scan.reduce((a,s) => a+(W[s.t]||0),0)) / (others || 1);\nconst implied = +(scan.reduce((a,s) => a+s.exp*(W[s.t]||rest),0)/100).toFixed(2);\nconst bg = p => p > 0.5 ? '#7fd093' : p > 0.1 ? '#d5f0da' : p >= -0.1 ? '#eeeeee' : p >= -0.5 ? '#fbdede' : '#f09a9a';\nconst sorted = [...scan].sort((a,b) => b.exp-a.exp);\n// item: Market Regime Gate — flag stock calls that run against the deterministic market regime\nconst counterTrend = s => regime === 'BEARISH' && s.exp > 0.1 ? true : regime === 'BULLISH' && s.exp < -0.1 ? true : false;\nlet grid = '<table cellspacing=\"3\" style=\"font-size:11px\">';\nfor (let i=0;i<sorted.length;i+=5) grid += '<tr>' + sorted.slice(i,i+5).map(s => `<td style=\"background:${bg(s.exp)};color:#000;padding:6px;text-align:center\">${counterTrend(s) ? '<b style=\"color:#a00\">⚠ COUNTER-TREND</b><br>' : ''}<b>${esc(s.t)}</b><br>next ${sign(s.exp)}<br><small>last ${sign(s.chg)}</small></td>`).join('') + '</tr>';\ngrid += '</table>';\nconst ai = inp.row.nifty_pred_pct;\nconst heatmapFrag = `<h3>Expected next session (${esc(target)}) &mdash; 50-stock heatmap</h3>\n<p><b>Nifty from 50 stocks: ${sign(implied)}</b> | Nifty from AI view: ${ai === '' || ai == null ? '-' : sign(ai)} | Regime: ${esc(regime)}</p>\n<p><small>Breadth: ${breadth.advancing} advancing / ${breadth.declining} declining on last session, ${breadth.bullishTech} bullish / ${breadth.bearishTech} bearish on technicals (of ${breadth.loaded} loaded). Untested estimates. Nine large weights are a static approximation and the rest are split equally. Calls marked COUNTER-TREND run against the ${regime} regime and missed more often historically — treat with extra caution.</small></p>${grid}`;\nconst probabilityFrag = `<h3>Nifty probability (statistics, no AI)</h3>${prob}`;\n\nconst rows = new Map();\nconst row = t => { if (!rows.has(t)) rows.set(t, {id:`${target}_${t}`, date:target, ticker:t, in_nifty50:'NO', news_sentiment:'', technical:'', expected_pct:'', actual_pct:'', verdict:'', headline:'', source_url:'', ema9:'', ema20:'', ema50:'', vwap_prev:'', rsi14:'', volatility_20d:'', volume_ratio:''}); return rows.get(t); };\nfor (const s of scan) Object.assign(row(s.t), {in_nifty50:'YES', technical:mood(s.score) + (counterTrend(s) ? ' COUNTER-TREND' : ''), expected_pct:s.exp, ema9:s.e9, ema20:s.e20, ema50:s.e50, vwap_prev:s.vwap ?? '', rsi14:s.r, volatility_20d:s.sd, volume_ratio:s.vol});\nfor (const c of calls.filter(c => c.t)) { const d = details.find(x => x.t === c.t) || {}; Object.assign(row(c.t), {news_sentiment:c.s, headline:d.h || '', source_url:d.u || ''}); }\n\nconst am = {...inp.row}; delete am.stocks; delete am.details;\nconst check = {summary:am.am_summary, ai_nifty_pct:ai, stocks_nifty_pct:implied, cues:$('Build prompt').first().json.cues,\n  news:details.map(d => ({headline:d.h, ticker:d.t, sentiment:d.s}))};\nconst messages = [{role:'system', content:'You audit a market brief before it is sent. Check only the data given: wrong ticker for a headline, sentiment that contradicts its headline, summary claims not supported by headlines or cues, and disagreement between the two Nifty estimates. Reply with JSON only: {\"verdict\":\"PASS|CHECK|UNRELIABLE\",\"issues\":[\"short sentence\"]}. At most 6 issues.'},\n  {role:'user', content:JSON.stringify(check)}];\nreturn [{json:{frags:{...inp.frags, heatmap:heatmapFrag, probability:probabilityFrag}, row:am, stockRows:[...rows.values()], messages}}];\n"
+        },
+        "id": "e73bb8e4-ed96-4385-8477-fb81946d72c4",
+        "name": "Quant scan",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -16,
+          -320
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.groq.com/openai/v1/chat/completions",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpBearerAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ model: 'openai/gpt-oss-20b', messages: $('Quant scan').first().json.messages, temperature: 0.1, max_completion_tokens: 600, reasoning_effort: 'low', include_reasoning: false, response_format: { type: 'json_object' } }) }}",
+          "options": {
+            "timeout": 180000
+          }
+        },
+        "id": "71c29a97-6f3d-4e96-bc2e-543b27a885bd",
+        "name": "AI evaluator",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          208,
+          -320
+        ],
+        "credentials": {
+          "httpBearerAuth": {
+            "id": "cZyGZtQ7CaVzXfE2",
+            "name": "GROQ"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');\nconst d = $('Quant scan').first().json;\nconst VERDICTS = ['PASS','CHECK','UNRELIABLE'];\nlet v = {verdict:'NOT REVIEWED', issues:['The reviewer AI did not return a usable result.']};\ntry {\n  const parsed = JSON.parse($input.first().json.choices[0].message.content);\n  if (VERDICTS.includes(parsed.verdict) && Array.isArray(parsed.issues)) v = parsed;\n  else v = {verdict:'NOT REVIEWED', issues:[`Reviewer AI returned an unexpected shape (verdict=\"${parsed.verdict ?? ''}\")`]};\n} catch (e) { v = {verdict:'NOT REVIEWED', issues:[`Reviewer AI response could not be parsed: ${e.message}`]}; }\nconst reviewFrag = `<div style=\"border:2px solid ${v.verdict === 'PASS' ? '#2e9e4f' : v.verdict === 'NOT REVIEWED' ? '#999' : '#e0a100'};padding:10px;font-family:Arial\"><b>AI review: ${esc(v.verdict)}</b><ul>${(v.issues || []).map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`;\n\n// mail order: warnings, macro summary, 4-index table, 50-stock heatmap, stock catalysts with links, other news, probability block\nconst f = d.frags;\nconst html = `<div style=\"font-family:Arial;max-width:900px\">${reviewFrag}${f.warnings}${f.macro}${f.indexTable}${f.heatmap}${f.stockCatalysts}${f.otherNews}${f.probability}</div>`;\nreturn [{json:{html, row:{...d.row, ai_review:v.verdict}, stockRows:d.stockRows}}];\n"
+        },
+        "id": "af31a803-e358-4b22-a196-5557406e2b2e",
+        "name": "Final mail",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          432,
+          -320
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "return $input.first().json.stockRows.map(json => ({json}));"
+        },
+        "id": "fa93c00b-8e44-46da-9cad-b181fe255006",
+        "name": "Stock rows",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          96,
+          288
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": 1001,
+            "mode": "list",
+            "cachedResultName": "Stock_Signals",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "id"
+            ],
+            "schema": [
+              {
+                "id": "id",
+                "displayName": "id",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ticker",
+                "displayName": "ticker",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "in_nifty50",
+                "displayName": "in_nifty50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "news_sentiment",
+                "displayName": "news_sentiment",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "technical",
+                "displayName": "technical",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "expected_pct",
+                "displayName": "expected_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "actual_pct",
+                "displayName": "actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "verdict",
+                "displayName": "verdict",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "headline",
+                "displayName": "headline",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "source_url",
+                "displayName": "source_url",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema9",
+                "displayName": "ema9",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema20",
+                "displayName": "ema20",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema50",
+                "displayName": "ema50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "vwap_prev",
+                "displayName": "vwap_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "rsi14",
+                "displayName": "rsi14",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volatility_20d",
+                "displayName": "volatility_20d",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volume_ratio",
+                "displayName": "volume_ratio",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "1b73c979-e62a-4f24-8636-570db4812854",
+        "name": "Save stocks",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          320,
+          288
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": 1001,
+            "mode": "list",
+            "cachedResultName": "Stock_Signals",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"
+          },
+          "options": {}
+        },
+        "id": "b5e5d83f-3875-4703-ac73-da956b67984f",
+        "name": "Read stocks",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -1104,
+          560
+        ],
+        "alwaysOutputData": true,
+        "executeOnce": true,
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "return $('Evening data').first().json.updates.map(json => { const {row_number, ...r} = json; return {json:r}; });"
+        },
+        "id": "73f6ae8e-ac3b-42d5-8cf3-a6dde6aae56e",
+        "name": "Result rows",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          -336,
+          736
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "appendOrUpdate",
+          "documentId": {
+            "__rl": true,
+            "value": "YOUR_GOOGLE_SHEET_ID_HERE",
+            "mode": "list",
+            "cachedResultName": "Markets",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit?usp=drivesdk"
+          },
+          "sheetName": {
+            "__rl": true,
+            "value": 1001,
+            "mode": "list",
+            "cachedResultName": "Stock_Signals",
+            "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID_HERE/edit#gid=1001"
+          },
+          "columns": {
+            "mappingMode": "autoMapInputData",
+            "value": {},
+            "matchingColumns": [
+              "id"
+            ],
+            "schema": [
+              {
+                "id": "id",
+                "displayName": "id",
+                "required": false,
+                "defaultMatch": true,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "date",
+                "displayName": "date",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ticker",
+                "displayName": "ticker",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "in_nifty50",
+                "displayName": "in_nifty50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "news_sentiment",
+                "displayName": "news_sentiment",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "technical",
+                "displayName": "technical",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "expected_pct",
+                "displayName": "expected_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "actual_pct",
+                "displayName": "actual_pct",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "verdict",
+                "displayName": "verdict",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "headline",
+                "displayName": "headline",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "source_url",
+                "displayName": "source_url",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema9",
+                "displayName": "ema9",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema20",
+                "displayName": "ema20",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "ema50",
+                "displayName": "ema50",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "vwap_prev",
+                "displayName": "vwap_prev",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "rsi14",
+                "displayName": "rsi14",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volatility_20d",
+                "displayName": "volatility_20d",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              },
+              {
+                "id": "volume_ratio",
+                "displayName": "volume_ratio",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true,
+                "removed": false
+              }
+            ],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false
+          },
+          "options": {
+            "cellFormat": "RAW"
+          }
+        },
+        "id": "c46a9065-3bba-4a5a-aafc-73a68bda18d4",
+        "name": "Save results",
+        "type": "n8n-nodes-base.googleSheets",
+        "typeVersion": 4.5,
+        "position": [
+          -112,
+          736
+        ],
+        "credentials": {
+          "googleSheetsOAuth2Api": {
+            "id": "qHJS2tpPgvV9DJjp",
+            "name": "Google Sheets account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "content": "## Overview & Purpose\n\nMarket Brief v6 produces two automated reports a day for Indian equities (NIFTY 50, SENSEX, BANK NIFTY): a **morning pre-market brief** and an **evening post-market recap** that grades the morning's predictions against what actually happened.\n\nEvery number in the output — index predictions, stock technicals, OI positioning, grading — is computed in **code** from live NSE/Yahoo/RSS data. The AI models only interpret and narrate; they never supply the underlying numbers.\n\n### Schedule\n- **Morning branch** — `30 7 * * 1-5` (7:30 AM IST, Mon–Fri), via `7:30 Mon-Fri`\n- **Evening branch** — `0 20 * * 1-5` (8:00 PM IST, Mon–Fri), via `8 PM Mon-Fri`\n- **Manual test** — `Test AM` runs the morning branch on demand. No manual trigger exists for the evening branch — see the troubleshooting note.\n",
+          "height": 560,
+          "width": 600,
+          "color": 4
+        },
+        "id": "sticky-guide-1",
+        "name": "Guide 1",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          -1440,
+          950
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## Morning Branch (7:30 AM)\n\n```\nTest AM / 7:30 Mon-Fri -> Feeds -> Build prompt\n  -> AI primary (OpenRouter)\n       -> Validate --------------------> Morning report\n       -> AI fallback (Groq) -> Validate fallback -^\n  -> Quant scan -> AI evaluator (Groq) -> Final mail\n       -> Send brief\n       -> AM row -> Save AM\n       -> Stock rows -> Save stocks\n```\n\n- **Build prompt** — dedupes news, computes the deterministic **Flow Score** (FII positioning + India VIX), parses OI.\n- **Morning report** — blends AI score with Flow Score, verifies tickers against NSE's live list, applies the **Market Regime Gate** (flags counter-trend calls).\n- **Quant scan** — EMA/RSI/VWAP/volatility on all 50 Nifty stocks, plus a statistical Nifty probability model.\n- **AI evaluator** — independent second opinion that audits the brief before it sends.\n\n### Fallback routing\n`AI primary` and `Validate` both run with `onError: continueErrorOutput`. An OpenRouter failure *or* an incomplete/malformed response routes to `AI fallback` (Groq). If `Validate fallback` also fails, there is **no further fallback** — the run stops rather than send a report built on missing data.\n",
+          "height": 560,
+          "width": 600,
+          "color": 6
+        },
+        "id": "sticky-guide-2",
+        "name": "Guide 2",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          -800,
+          950
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## Evening Branch (8:00 PM)\n\n```\n8 PM Mon-Fri -> Read log -> Read stocks\n  -> Evening data -> AI cause (Groq) -> Evening report\n       -> Send recap\n       -> PM row -> Save PM\n       -> Result rows -> Save results\n```\n\n- **Read log** — reads `Index_Summary` for today's morning predictions.\n- **Read stocks** — reads `Stock_Signals` for today's per-stock calls.\n- **Evening data** — grades every call HIT / MISS / MIXED / **ANOMALY** against one **±0.35% deadband**; any single-day move over 8% is flagged ANOMALY instead of graded.\n- **AI cause** — explains the day's move and any forecast gap in plain language.\n- **Evening report** — safely parses the AI response (never leaks raw JSON), builds the heatmap and predicted-vs-actual table.\n\n`Index_Summary` is **one row per day** (keyed on `date`) — the evening branch *updates* the same row the morning branch wrote, it doesn't add a new one.\n",
+          "height": 560,
+          "width": 600,
+          "color": 5
+        },
+        "id": "sticky-guide-3",
+        "name": "Guide 3",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          -160,
+          950
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## Integrations & Troubleshooting\n\n**APIs:** OpenRouter (primary), Groq (fallback + AI cause + AI evaluator), Gmail SMTP, Google Sheets, NSE/Yahoo/RSS feeds.\n\n**Sheets:** `Index_Summary` (1 row/day, key `date`) and `Stock_Signals` (1 row/stock/day, key `id` = `date_ticker`).\n\n### Known failure points\n- **AI primary → Groq fallback** on every run? Usually an OpenRouter free-tier rate limit — check the email's warning banner for the reason.\n- **Groq `json_object` 400 error** — the word \"JSON\" must appear somewhere in the prompt, or Groq rejects the request.\n- **Evening branch reads the morning's sheet row.** If the morning branch never ran that day (holiday, failure, inactive), the recap shows \"NO MORNING CALL\" instead of crashing.\n- **No Yahoo bar for today** → `Evening data` returns nothing on purpose (holiday, or run too early) — no email, no write, by design.\n- **\"missing score or reason\" from Validate** — a real data-quality catch, not a bug. If it fires on every run, the model is unreliable for this prompt.\n\n### Verify a run\n1. Check the inbox (`Send brief` / `Send recap`).\n2. Check today's row in `Index_Summary`.\n3. Spot-check a few rows in `Stock_Signals`.\n4. Check the n8n execution list for red (stopped early) vs green.\n",
+          "height": 560,
+          "width": 600,
+          "color": 7
+        },
+        "id": "sticky-guide-4",
+        "name": "Guide 4",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          480,
+          950
+        ]
+      }
+    ],
+    "connections": {
+      "Test AM": {
+        "main": [
+          [
+            {
+              "node": "Feeds",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "7:30 Mon-Fri": {
+        "main": [
+          [
+            {
+              "node": "Feeds",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Feeds": {
+        "main": [
+          [
+            {
+              "node": "Build prompt",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build prompt": {
+        "main": [
+          [
+            {
+              "node": "AI primary",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI primary": {
+        "main": [
+          [
+            {
+              "node": "Validate",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "AI fallback",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Validate": {
+        "main": [
+          [
+            {
+              "node": "Morning report",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "AI fallback",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI fallback": {
+        "main": [
+          [
+            {
+              "node": "Validate fallback",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Validate fallback": {
+        "main": [
+          [
+            {
+              "node": "Morning report",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Morning report": {
+        "main": [
+          [
+            {
+              "node": "Quant scan",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AM row": {
+        "main": [
+          [
+            {
+              "node": "Save AM",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "8 PM Mon-Fri": {
+        "main": [
+          [
+            {
+              "node": "Read log",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read log": {
+        "main": [
+          [
+            {
+              "node": "Read stocks",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evening data": {
+        "main": [
+          [
+            {
+              "node": "AI cause",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI cause": {
+        "main": [
+          [
+            {
+              "node": "Evening report",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evening report": {
+        "main": [
+          [
+            {
+              "node": "Send recap",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "PM row",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Result rows",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "PM row": {
+        "main": [
+          [
+            {
+              "node": "Save PM",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Quant scan": {
+        "main": [
+          [
+            {
+              "node": "AI evaluator",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI evaluator": {
+        "main": [
+          [
+            {
+              "node": "Final mail",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Final mail": {
+        "main": [
+          [
+            {
+              "node": "Send brief",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "AM row",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Stock rows",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Stock rows": {
+        "main": [
+          [
+            {
+              "node": "Save stocks",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read stocks": {
+        "main": [
+          [
+            {
+              "node": "Evening data",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Result rows": {
+        "main": [
+          [
+            {
+              "node": "Save results",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "binaryMode": "separate"
+    },
+    "staticData": {
+      "node:7:30 Mon-Fri": {
+        "recurrenceRules": [
+          null
+        ],
+        "recurrenceRuleSignatures": [
+          null
+        ]
+      },
+      "node:8 PM Mon-Fri": {
+        "recurrenceRules": [
+          null
+        ],
+        "recurrenceRuleSignatures": [
+          null
+        ]
+      }
+    },
+    "meta": {
+      "templateCredsSetupCompleted": true,
+      "instanceId": "7cc4acfe43f6cd1d35c249a7a506c9a0fbadf09975749c95e6e2342308272657"
+    },
+    "nodeGroups": [],
+    "pinData": {},
+    "versionId": "06f056d0-1092-4d6a-a98a-363dfbb443bb",
+    "activeVersionId": "06f056d0-1092-4d6a-a98a-363dfbb443bb",
+    "versionCounter": 198,
+    "triggerCount": 2,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "shared": [
+      {
+        "updatedAt": "2026-12-23T10:14:41.333Z",
+        "createdAt": "2026-12-23T10:14:41.333Z",
+        "role": "workflow:owner",
+        "workflowId": "rcfiNxfgXARI4qg9",
+        "projectId": "ZGowOy7iTf3thskw",
+        "project": {
+          "updatedAt": "2026-12-23T10:09:07.453Z",
+          "createdAt": "2026-12-23T10:07:55.557Z",
+          "id": "ZGowOy7iTf3thskw",
+          "name": "OM CHOKSI <omchoksi108@gmail.com>",
+          "type": "personal",
+          "icon": null,
+          "description": null,
+          "customTelemetryTags": [],
+          "creatorId": "a18b8d0c-30bd-46b7-85e0-a163fc8ef95f"
+        }
+      }
+    ],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]
