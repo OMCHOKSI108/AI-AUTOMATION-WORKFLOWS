@@ -58,27 +58,23 @@ jobs:
           echo "${{ secrets.N8N_CREDS }}" > creds.json
           chmod 600 creds.json
 
+      # No `n8n start` here on purpose: the full server runs its own migrations
+      # on boot, and a `docker exec n8n ...` CLI command boots a second,
+      # independent process that runs migrations again -- a known n8n race
+      # (SQLITE_ERROR: duplicate column name) when the first process's schema
+      # change commits before its migration-tracking row does. Keeping this
+      # container's only process a no-op means exactly one process ever
+      # touches the DB, so there's nothing to race and no port 5679 Task
+      # Broker conflict for the later `n8n execute` step either.
       - name: Start n8n container
         run: |
           docker run -d --name n8n-ci \
+            --entrypoint tail \
             -e GENERIC_TIMEZONE=Asia/Kolkata \
             -e TZ=Asia/Kolkata \
-            -e N8N_DISABLE_PRODUCTION_MAIN_PROCESS=true \
             -v "${{ github.workspace }}:/workspace" \
-            docker.n8n.io/n8nio/n8n:latest
-
-      - name: Wait for n8n to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker exec n8n-ci wget -q -O- http://127.0.0.1:5678/healthz > /dev/null 2>&1; then
-              echo "n8n is ready"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "n8n did not become ready in time"
-          docker logs n8n-ci
-          exit 1
+            docker.n8n.io/n8nio/n8n:latest \
+            -f /dev/null
 
       - name: Import credentials and workflow
         run: |
@@ -86,11 +82,7 @@ jobs:
           docker exec n8n-ci n8n import:workflow --input=/workspace/${{ steps.wf.outputs.file }}
 
       - name: Execute workflow
-        run: |
-          # The main process already holds the default task broker port (5679);
-          # give `n8n execute` its own port so the two don't collide.
-          docker exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n-ci \
-            n8n execute --id="${{ steps.wf.outputs.id }}"
+        run: docker exec n8n-ci n8n execute --id="${{ steps.wf.outputs.id }}"
 
       - name: Clean up
         if: always()
