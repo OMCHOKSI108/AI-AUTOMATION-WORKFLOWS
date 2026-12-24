@@ -66,20 +66,44 @@ jobs:
           # The runner is destroyed at job end regardless.
           chmod 644 creds.json
 
-      # No `n8n start` here on purpose: the full server runs its own migrations
-      # on boot, and a `docker exec n8n ...` CLI command boots a second,
-      # independent process that runs migrations again -- a known n8n race
-      # (SQLITE_ERROR: duplicate column name) when the first process's schema
-      # change commits before its migration-tracking row does. Keeping this
-      # container's only process a no-op means exactly one process ever
-      # touches the DB, so there's nothing to race and no port 5679 Task
-      # Broker conflict for the later `n8n execute` step either.
-      - name: Start n8n container
+      # n8n 3.x only seeds the data-encryption key row into its DB from
+      # `n8n start` (or `worker`/`webhook`) on first boot -- a bare CLI command
+      # like `import:credentials` never creates it, and fails on a fresh DB
+      # with "No active encryption key found". So: boot the full server once
+      # against a named volume to seed the DB (migrations + encryption key),
+      # then stop it -- never running two n8n processes against that DB at
+      # the same time, which is what caused the earlier migration race
+      # (SQLITE_ERROR: duplicate column name) and would also cause a port
+      # 5679 Task Broker conflict at the `n8n execute` step.
+      - name: Seed n8n data volume
+        run: |
+          docker volume create n8n-ci-data > /dev/null
+          docker run -d --name n8n-boot \
+            -e GENERIC_TIMEZONE=Asia/Kolkata \
+            -e TZ=Asia/Kolkata \
+            -v n8n-ci-data:/home/node/.n8n \
+            docker.n8n.io/n8nio/n8n:latest
+          for i in $(seq 1 30); do
+            if docker exec n8n-boot wget -q -O- http://127.0.0.1:5678/healthz > /dev/null 2>&1; then
+              echo "n8n booted and DB seeded"
+              break
+            fi
+            sleep 2
+            if [ "$i" = 30 ]; then
+              echo "n8n did not become ready in time"
+              docker logs n8n-boot
+              exit 1
+            fi
+          done
+          docker rm -f n8n-boot
+
+      - name: Start exec-only container
         run: |
           docker run -d --name n8n-ci \
             --entrypoint tail \
             -e GENERIC_TIMEZONE=Asia/Kolkata \
             -e TZ=Asia/Kolkata \
+            -v n8n-ci-data:/home/node/.n8n \
             -v "${{ github.workspace }}:/workspace" \
             docker.n8n.io/n8nio/n8n:latest \
             -f /dev/null
@@ -96,4 +120,5 @@ jobs:
         if: always()
         run: |
           rm -f creds.json
-          docker rm -f n8n-ci || true
+          docker rm -f n8n-ci n8n-boot 2>/dev/null || true
+          docker volume rm n8n-ci-data 2>/dev/null || true
