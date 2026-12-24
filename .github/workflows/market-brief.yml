@@ -95,7 +95,12 @@ jobs:
               exit 1
             fi
           done
-          docker rm -f n8n-boot
+          # `stop` (graceful SIGTERM, not `rm -f`/SIGKILL) so n8n closes its
+          # SQLite connection cleanly and checkpoints the WAL file into
+          # database.sqlite before the container goes away -- otherwise the
+          # next container to open this volume can find an unmigrated DB.
+          docker stop n8n-boot
+          docker rm n8n-boot
 
       - name: Start exec-only container
         run: |
